@@ -1,22 +1,32 @@
 -- Advanced Combat / Skirmish: a "Skirmish" toggle in every survivor's Other restrictions.
 --
--- A drafted survivor with it on keeps enemies near the edge of their weapon
--- range. Every 0.5 s (real time):
---   * an enemy that is after this survivor (its attack_target) and closer than
---     range * (1 - give) makes them step back, away from every active enemy in
---     range, to ~95% of the range; then they go back to their own target;
---   * the step ends early when that pursuer dies, turns on someone else or
---     falls back past ~95% of range (then: back to the target, or stop);
+-- A drafted survivor with it on and a ranged weapon runs while reloading:
+--   1. Standing, they shoot as usual.
+--   2. While the weapon cools down ("reloading") and an enemy that is after them
+--      (its attack_target) is closer than range * (1 - give), they run: away
+--      from every active enemy in range, towards ~95% of their range.
+--   3. Just before the weapon is ready (lead_ms), if no pursuer is at their
+--      heels (heels_m), they stop, turn and fire at the closest enemy in range.
+--      With a pursuer at their heels they keep running, but only for
+--      heels_grace_ms past ready: an equally fast pursuer can't keep them
+--      from ever shooting.
+--   4. They also stop (and fire when ready) once no pursuer is in the danger
+--      band any more, or when they reach the end of their run with the weapon
+--      ready.
 --   * enemies that are idle, eating, sleeping or fleeing are ignored;
 --   * survivors under 90% movement (slowed, e.g. a lightning injury) hold their
 --     ground: they can't outrun a skarabei anyway;
---   * 2 steps within 8 s "pin" a survivor for 8 s (stand and shoot), so an
---     equally fast pursuer can't keep them walking;
---   * melee survivors (range under 4 m) are left alone.
--- Undrafted survivors are left to the game's AI. A survivor whose target died
--- mid-step is not given a new one: the player chooses targets.
+--   * melee survivors (range under 4 m) are left alone;
+--   * a player's order mid-run (anything but our walk) ends our part.
+-- Undrafted survivors are left to the game's AI.
 --
--- Engine facts (CommonLua/Libs/Camp/Unit.lua, UnitCombat.lua, Lua/Human.lua):
+-- Engine facts (CommonLua/Libs/Camp/Unit.lua, UnitComponents/UnitCombat.lua,
+-- Lua/Human.lua, Data/Resource.lua):
+-- Weapons have no magazines: AttackCooldown (1.5-6 s of game time, less with
+-- skill) separates shots. After a shot UnitCombat:OnTargetAttacked sets
+-- weapon_next_attack = GameTime() + cooldown; a timestamp, so it counts down
+-- while the unit walks. AttackTargetStep then faces the target, aims and waits
+-- for weapon_next_attack before firing.
 -- Human.UnitRestrictions lists the Other restrictions; the panel's checkbox
 -- calls rfnSetRestriction(id, value), which sets unit[id]. The attack target is
 -- the attack_target field (GetAttackTarget exists only in developer builds).
@@ -31,33 +41,29 @@ local U = AC.Util
 
 local SM = AC.Skirmish or {}
 
-SM.Version = "1.0.0"
+SM.Version = "2.0.0"
 SM.RESTRICTION_ID = "sad_skirmish" -- the id older SAD Bridge / Skirmish Mode saves used
 SM.toggle = SM.RESTRICTION_ID
 
 SM.Config = SM.Config or {
-	give = 0.45,              -- step back when an enemy is closer than (1 - give) * range
-	keep = 95,                -- step back to this % of range
+	give = 0.45,              -- run when a pursuer is closer than (1 - give) * range
+	keep = 95,                -- run towards this % of range from the nearest enemy
 	min_range_m = 4,          -- shorter weapons are melee: no kiting
 	slow_movement = 90000,    -- Movement (x1000) below this: hold ground
-	cooldown_ms = 1500,       -- between steps of one survivor
-	pin_steps = 2,            -- this many steps within pin_window_ms ...
-	pin_window_ms = 8000,     -- ... pin the survivor (stand and shoot) this long
-	min_step = 2500,          -- shortest step (mm)
-	-- Enemies come from the game's threat notifications (g_NotificationObjs).
-	notifications = { "AnimalAttack", "AnimalAttack_Spawned", "AnimalsBerserk",
-		"RobotAttack", "RobotAttack_Spawned", "AnimalPest_Spawned" },
+	min_run_ms = 800,         -- don't start a run with less reload than this left (game ms)
+	lead_ms = 400,            -- stop running this long before the weapon is ready (turn + aim)
+	heels_m = 4,              -- a pursuer this close keeps them running ...
+	heels_grace_ms = 1500,    -- ... until this long past ready (game ms), then they fire anyway
+	min_step = 2500,          -- shortest run (mm)
 }
 
--- Allowed ranges for AdvancedCombat.set (0.2 for give made fighters walk more than shoot).
+-- Allowed ranges for AdvancedCombat.set (give 0.2 made fighters walk more than shoot).
 SM.Limits = {
 	give = { 0.05, 0.6 }, keep = { 50, 100 }, min_range_m = { 0, 100 }, slow_movement = { 0, 200000 },
-	cooldown_ms = { 0, 60000 }, pin_steps = { 1, 20 }, pin_window_ms = { 0, 60000 }, min_step = { 0, 20000 },
+	min_run_ms = { 0, 10000 }, lead_ms = { 0, 3000 }, heels_m = { 0, 20 }, heels_grace_ms = { 0, 10000 },
+	min_step = { 0, 20000 },
 }
 
--- Commands of enemies that aren't coming at anyone.
-local PASSIVE = { Idle = true, CmdEat = true, CmdSleep = true, CmdRoam = true,
-	CmdDespawn = true, Flee = true, CmdIdle = true }
 local ATTACK_FLAGS = 904 -- COMBAT_FORCE_AGGRESSION | KEEP_TARGET | NO_DISENGAGE | ANY_TARGET
 
 ---------------------------------------------------------------- the toggle
@@ -66,7 +72,7 @@ function SM.install_restriction()
 	return U.install_restriction({
 		id = SM.RESTRICTION_ID,
 		display_name = U.text(904173120, "Skirmish"),
-		rollover_text = U.text(904173121, "When drafted with a ranged weapon, keep enemies near the edge of weapon range: step back when an enemy that is after you comes too close, then keep shooting."),
+		rollover_text = U.text(904173121, "When drafted with a ranged weapon, run while reloading: when an enemy that is after you comes too close, run between shots, then turn and fire at the closest enemy."),
 		condition = function(self)
 			local fn = self.IsSkillForbidden
 			return not (type(fn) == "function" and fn(self, "Combat"))
@@ -74,32 +80,35 @@ function SM.install_restriction()
 	})
 end
 
----------------------------------------------------------------- kiting
-
--- Living enemies from the game's threat notifications: { obj, pos, command }.
-function SM.enemies()
-	local objs = U.global("g_NotificationObjs")
-	if type(objs) ~= "table" then return {} end
-	local out, seen = {}, {}
-	for _, id in ipairs(SM.Config.notifications) do
-		local list = objs[id]
-		for _, o in ipairs(type(list) == "table" and list or {}) do
-			if not seen[o] and U.valid(o) and not U.call(o, "IsDead") then
-				seen[o] = true
-				local p = U.pos_of(o)
-				if p then out[#out + 1] = { obj = o, pos = p, command = U.field(o, "command") } end
-			end
-		end
-	end
-	return out
-end
+---------------------------------------------------------------- helpers
 
 function SM.is_slow(s)
 	local m = U.field(s, "Movement")
 	return type(m) == "number" and m < SM.Config.slow_movement
 end
 
--- The point to step back to: away from the enemies within `range` (closer ones
+-- The survivor's ranged weapon id (survivors also carry a melee one, e.g.
+-- Ranged_ShortBow + Melee_HuntingKnife), or nil.
+function SM.ranged_weapon(s)
+	local a, b = U.call(s, "GetAttackWeapons")
+	for _, id in ipairs({ a, b }) do
+		local def = U.weapon_def(id)
+		if def and def.AttackType == "ranged" then return id end
+	end
+end
+
+-- Game ms until the survivor's ranged weapon can fire again (0 = ready).
+-- weapon_next_attack is the last weapon used, which may be the melee one.
+function SM.reload_left(s)
+	local id = SM.ranged_weapon(s)
+	local next_attack = id and U.call(s, "GetNextAttackTime", id)
+	if type(next_attack) ~= "number" then next_attack = U.field(s, "weapon_next_attack") end
+	if type(next_attack) ~= "number" then return 0 end
+	local left = next_attack - U.game_time()
+	return left > 0 and left or 0
+end
+
+-- The point to run to: away from the enemies within `range` (closer ones
 -- count more), far enough that the nearest ends up at `keep`.
 function SM.kite_point(pos, enemies, range, keep)
 	local vx, vy, nearest = 0, 0, nil
@@ -121,10 +130,33 @@ function SM.kite_point(pos, enemies, range, keep)
 	return { x = pos.x + vx * step // len, y = pos.y + vy * step // len }
 end
 
--- Per-survivor state, keyed by the unit (weak keys: dead units drop out).
+-- The nearest active enemy that is after `s`, and its distance.
+local function nearest_pursuer(s, pos, active)
+	local best, best_d
+	for _, e in ipairs(active) do
+		if U.target_of(e.obj) == s then
+			local d = U.dist(pos, e.pos)
+			if d and (not best_d or d < best_d) then best, best_d = e.obj, d end
+		end
+	end
+	return best, best_d
+end
+
+-- The closest active enemy within `range`, or nil.
+local function closest_in_range(pos, active, range)
+	local best, best_d
+	for _, e in ipairs(active) do
+		local d = U.dist(pos, e.pos)
+		if d and d <= range and (not best_d or d < best_d) then best, best_d = e.obj, d end
+	end
+	return best
+end
+
+-- Per-survivor state, keyed by the unit (weak keys: dead units drop out):
+-- run[s] = { target = the target before the run, ready_at = game time the
+-- weapon became ready while running (or nil) }.
 local weak = U.weak
-SM.state = SM.state or { last = weak(), resume = weak(), from = weak(), recent = weak(), pinned = weak(),
-	steps = 0, pins = 0 }
+SM.state = SM.state or { run = weak(), runs = 0, forced = 0, shots = 0 }
 
 local function attack(s, t)
 	return U.call(s, "TryAttackTargetReason", "DirectOrder", t, ATTACK_FLAGS)
@@ -132,98 +164,89 @@ end
 
 -- Drafted survivors with the toggle on.
 function SM.fighters()
-	local out = {}
-	for _, s in ipairs(U.survivors()) do
-		if U.valid(s) and U.field(s, SM.RESTRICTION_ID) == true and U.call(s, "IsManuallyControlled")
-			and not U.call(s, "IsUnconscious") and not U.call(s, "IsDead") then
-			out[#out + 1] = s
-		end
-	end
-	return out
+	return U.drafted_with(SM.toggle)
 end
 
--- One pass. Returns how many survivors stepped back.
+---------------------------------------------------------------- the cycle
+
+-- Ends a run: turn and fire at the closest enemy in range (else the target
+-- they had), or just stop where they are.
+local function stop_run(s, run, pos, active, range, imp)
+	SM.state.run[s] = nil
+	local t = closest_in_range(pos, active, range)
+	if not t and U.valid(run.target) and not U.call(run.target, "IsDead") then t = run.target end
+	if t then
+		attack(s, t)
+		SM.state.shots = SM.state.shots + 1
+	else
+		U.call(s, "TrySetCommandImportance", imp, "CmdDraftMode")
+	end
+end
+
+local function start_run(s, pos, active, range, imp)
+	local to = SM.kite_point(pos, active, range, range * SM.Config.keep // 100)
+	if not to then return false end
+	local target = U.target_of(s)
+	if not U.call(s, "TrySetCommandImportance", imp, "CmdGotoPos", U.walkable(to.x, to.y)) then return false end
+	local run = SM.state.run[s] or {}
+	if not run.target then run.target = U.valid(target) and target or nil end
+	SM.state.run[s] = run
+	return true
+end
+
+-- One pass. Returns how many survivors started (or continued) a run.
 function SM.tick()
 	local fighters = SM.fighters()
 	local st = SM.state
 	if #fighters == 0 then return 0 end
 	local cfg = SM.Config
 	local imp = U.draft_importance()
-	local enemies = SM.enemies()
-	if #enemies == 0 then
-		-- Fight over: anyone still stepping back stops where they are.
-		for _, s in ipairs(fighters) do
-			if st.resume[s] and U.field(s, "command") == "CmdGotoPos" then
-				U.call(s, "TrySetCommandImportance", imp, "CmdDraftMode")
-			end
-		end
-		st.resume, st.from = weak(), weak()
-		return 0
-	end
 	local active = {}
-	for _, e in ipairs(enemies) do
-		if not PASSIVE[e.command or ""] then active[#active + 1] = e end
+	for _, e in ipairs(U.enemies()) do
+		if e.active then active[#active + 1] = e end
 	end
-	local now = U.real_time()
-	local give = cfg.give
+	local now = U.game_time()
 	local n = 0
 	for _, s in ipairs(fighters) do
 		local range = U.call(s, "GetAttackRange")
 		local cmd = U.field(s, "command")
 		local pos = U.pos_of(s)
-		local resume = st.resume[s]
-		local stop_early = false
-		if resume and cmd == "CmdGotoPos" then
-			local p = st.from[s]
-			if not U.valid(p) or U.call(p, "IsDead") or U.target_of(p) ~= s then
-				stop_early = true
-			elseif type(range) == "number" then
-				local d = U.dist(pos, U.pos_of(p))
-				if d and d >= range * cfg.keep // 100 then stop_early = true end
+		local run = st.run[s]
+		if run and cmd ~= "CmdGotoPos" and cmd ~= "CmdDraftMode" then
+			st.run[s] = nil -- the player (or the game) gave another order: theirs now
+		elseif #active == 0 then
+			-- Fight over: anyone still running stops where they are.
+			if run then
+				st.run[s] = nil
+				if cmd == "CmdGotoPos" then U.call(s, "TrySetCommandImportance", imp, "CmdDraftMode") end
 			end
-		end
-		if resume and (cmd == "CmdDraftMode" or stop_early) then
-			st.resume[s], st.from[s] = nil, nil
-			local t = resume ~= true and resume or nil
-			if t and U.valid(t) and not U.call(t, "IsDead") then
-				attack(s, t)
-			elseif stop_early then
-				U.call(s, "TrySetCommandImportance", imp, "CmdDraftMode")
-			end
-		elseif type(range) == "number" and range >= cfg.min_range_m * 1000 and cmd ~= "CmdGotoPos"
-			and pos and #active > 0 and not SM.is_slow(s)
-			and now - (st.last[s] or -1e9) >= cfg.cooldown_ms
-			and now >= (st.pinned[s] or -1e9) then
-			local close = range * (100 - (give * 100) // 1) // 100
-			local nearest, pursuer
-			for _, e in ipairs(active) do
-				local d = U.dist(pos, e.pos)
-				if d and d < close and (not nearest or d < nearest) and U.target_of(e.obj) == s then
-					nearest, pursuer = d, e.obj
+		elseif not (type(range) == "number" and range >= cfg.min_range_m * 1000 and pos) or SM.is_slow(s) then
+			-- Melee, slowed (e.g. a lightning injury) or nowhere: stand and fight.
+			if run then stop_run(s, run, pos or { x = 0, y = 0 }, pos and active or {}, range or 0, imp) end
+		else
+			local left = SM.reload_left(s)
+			local _, pd = nearest_pursuer(s, pos, active)
+			local close = range * (100 - (cfg.give * 100) // 1) // 100
+			local danger = pd and pd < close
+			if run then
+				local ready = left <= cfg.lead_ms
+				if ready and not run.ready_at then run.ready_at = now end
+				local heels = pd and pd < cfg.heels_m * 1000
+				local grace_over = run.ready_at and now - run.ready_at >= cfg.heels_grace_ms
+				if not danger or (ready and (not heels or grace_over)) then
+					if ready and heels then st.forced = st.forced + 1 end
+					stop_run(s, run, pos, active, range, imp)
+				elseif cmd == "CmdDraftMode" then
+					-- End of the run, still reloading and chased: run on.
+					if start_run(s, pos, active, range, imp) then n = n + 1 else stop_run(s, run, pos, active, range, imp) end
+				else
+					n = n + 1 -- still running
 				end
-			end
-			if pursuer then
-				local to = SM.kite_point(pos, active, range, range * cfg.keep // 100)
-				if to then
-					local target = U.target_of(s)
-					if U.call(s, "TrySetCommandImportance", imp, "CmdGotoPos", U.walkable(to.x, to.y)) then
-						st.last[s] = now
-						st.resume[s] = U.valid(target) and target or true
-						st.from[s] = pursuer
-						st.steps = st.steps + 1
-						n = n + 1
-						local recent = {}
-						for _, t0 in ipairs(st.recent[s] or {}) do
-							if now - t0 < cfg.pin_window_ms then recent[#recent + 1] = t0 end
-						end
-						recent[#recent + 1] = now
-						st.recent[s] = recent
-						if #recent >= cfg.pin_steps then
-							st.pinned[s] = now + cfg.pin_window_ms
-							st.recent[s] = {}
-							st.pins = st.pins + 1
-						end
-					end
+			elseif cmd ~= "CmdGotoPos" and danger and left >= cfg.min_run_ms then
+				-- Just fired (reloading) with a pursuer too close: run.
+				if start_run(s, pos, active, range, imp) then
+					st.runs = st.runs + 1
+					n = n + 1
 				end
 			end
 		end
@@ -233,21 +256,18 @@ end
 
 ---------------------------------------------------------------- registration
 
--- True while the survivor is stepping back (others shouldn't re-order them).
+-- True while the survivor is running (others shouldn't re-order them).
 function SM.is_stepping(unit)
-	return SM.state.resume[unit] ~= nil
+	return SM.state.run[unit] ~= nil
 end
 
 function SM.stats()
-	return { steps_back = SM.state.steps, pinned = SM.state.pins }
+	return { steps_back = SM.state.runs, pinned = SM.state.forced, shots = SM.state.shots }
 end
 
 -- Tick only while some survivor has the toggle on.
 function SM.active()
-	for _, s in ipairs(U.survivors()) do
-		if U.field(s, SM.RESTRICTION_ID) == true then return true end
-	end
-	return false
+	return U.any_with(SM.toggle)
 end
 
 SM.install = SM.install_restriction

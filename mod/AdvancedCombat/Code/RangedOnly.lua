@@ -1,0 +1,75 @@
+-- Advanced Combat / Ranged Weapons Only: a "Ranged Weapons Only" toggle in
+-- every survivor's Other restrictions.
+--
+-- A survivor with it on and a ranged weapon equipped never switches to their
+-- melee weapon. When an enemy is inside the ranged weapon's minimum range
+-- (1.5 m), the game moves them back to firing range instead.
+--
+-- Engine facts (Lua/HumanExtension/HumanCombat.lua, HumanVisuals.lua,
+-- CommonLua/Libs/Camp/UnitComponents/UnitCombat.lua): before every attack
+-- step AttackTargetStep picks a weapon with ChooseAttackWeapon among
+-- self:GetAttackWeapons(target). Human:GetAttackWeapons returns the ranged
+-- weapon id then the melee one (or only the melee one); ChooseAttackWeapon
+-- takes the one whose range fits the distance best, so the knife wins at
+-- close range. With only the ranged id in the list, AttackTargetStep finds the
+-- target too close and moves away (COMBAT_MOVE_AWAY) to shoot.
+--
+-- This wraps Human.GetAttackWeapons once (the wrapper is marked on the class
+-- so a reload of the mod doesn't wrap it twice); survivors with the toggle off
+-- get the game's answer unchanged.
+
+local AC = rawget(_G, "AdvancedCombat")
+local U = AC.Util
+
+local RO = AC.RangedOnly or {}
+
+RO.Version = "1.0.0"
+RO.toggle = "ac_ranged_only"
+RO.Config = RO.Config or {}
+
+-- The weapons to offer: only the ranged one when the toggle is on and the
+-- first weapon is ranged. `...` is what the game's GetAttackWeapons returned.
+function RO.filter(unit, first, ...)
+	if first ~= nil and select("#", ...) > 0 and U.field(unit, RO.toggle) == true then
+		local def = U.weapon_def(first)
+		if def and def.AttackType == "ranged" then return first end
+	end
+	return first, ...
+end
+
+-- Wraps Human.GetAttackWeapons once; the wrapper calls the filter stored on
+-- the class, which every patch() refreshes (so a reloaded mod's code is used).
+-- Returns true once in place.
+function RO.patch()
+	local classes = U.global("g_Classes")
+	local human = type(classes) == "table" and classes.Human
+	if type(human) ~= "table" then return false end
+	local current = rawget(human, "GetAttackWeapons")
+	if type(current) ~= "function" then return false end
+	local m = rawget(human, "AdvancedCombat_RangedOnly")
+	if not (type(m) == "table" and current == m.wrapper) then
+		m = { original = current }
+		m.wrapper = function(self, ...)
+			return m.filter(self, m.original(self, ...))
+		end
+		human.AdvancedCombat_RangedOnly = m
+		human.GetAttackWeapons = m.wrapper
+	end
+	m.filter = RO.filter
+	return true
+end
+
+function RO.install()
+	local ok = U.install_restriction({
+		id = RO.toggle,
+		display_name = U.text(904173124, "Ranged Weapons Only"),
+		rollover_text = U.text(904173125, "With a ranged weapon equipped, never switch to the melee weapon: step back to shoot instead."),
+		condition = function(self)
+			local fn = self.IsSkillForbidden
+			return not (type(fn) == "function" and fn(self, "Combat"))
+		end,
+	})
+	return RO.patch() and ok
+end
+
+AC.register("RangedOnly", RO)

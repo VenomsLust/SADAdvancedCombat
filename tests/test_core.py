@@ -90,3 +90,18 @@ def test_toggle_uses_the_panel_setter(mod):
     assert AC.is_on("Skirmish", u)
     assert AC.toggle("Skirmish", u, False) and u.sad_skirmish is False
     assert not AC.is_on("Skirmish", u)
+
+
+def test_mod_definition_files_parse(mod):
+    # The game drops a mod whose metadata.lua doesn't load (it vanished from the
+    # Mod Manager once over a raw newline inside the description string).
+    rt, AC = mod()
+    load = rt.eval("""function(src)
+      local env = { PlaceObj = function(cls, t) return { cls = cls, props = t } end, set = function() return {} end }
+      local f, err = load(src, "def", "t", env)
+      if not f then return { err = err } end
+      return { ok = f() }
+    end""")
+    for name in ("metadata.lua", "items.lua"):
+        result = load((MOD / name).read_text(encoding="utf-8"))
+        assert result.ok is not None, f"{name}: {result.err}"

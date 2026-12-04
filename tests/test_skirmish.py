@@ -1,34 +1,48 @@
-"""Skirmish: drafted ranged survivors with the toggle on keep their pursuers
-near the edge of weapon range."""
+"""Skirmish: drafted ranged survivors with the toggle on run while reloading,
+then turn and fire at the closest enemy."""
 
 import pytest
 
 SCENE = r"""
 g_Classes.Human.UnitRestrictions = { { id = "allow_counter_strike" } }
 g_Classes.Skarabei = {}
-Bug = make("Skarabei", 20, { Name = "Bug", command = "CmdForcedApproach", at = { 8000, 0 } })
-Bug.IsDead = function(self) return self.dead end
-Bug.GetPos = function(self) return point(self.at[1], self.at[2], 0) end
-g_NotificationObjs = { AnimalAttack = { Bug } }
+local function enemy(handle, name, x)
+  local e = make("Skarabei", handle, { Name = name, command = "CmdForcedApproach", at = { x, 0 } })
+  e.IsDead = function(self) return self.dead end
+  e.GetPos = function(self) return point(self.at[1], self.at[2], 0) end
+  return e
+end
+Bug = enemy(20, "Bug", 8000)
+Far = enemy(21, "Far", 20000)
+g_NotificationObjs = { AnimalAttack = { Bug, Far } }
 Archer = HandleToObject[1]
 Archer.at = { 0, 0 }
 Archer.GetPos = function(self) return point(self.at[1], self.at[2], 0) end
 Archer.IsManuallyControlled = function(self) return self.drafted end
 Archer.GetAttackRange = function(self) return 25000 end
 Archer.IsSkillForbidden = function(self, k) return false end
-Attacks = 0
+Attacks = {}
 Archer.TryAttackTargetReason = function(self, r, t)
-  Attacks = Attacks + 1; self.attack_target = t; self.command = "WaitAttackTarget"; return true
+  Attacks[#Attacks + 1] = t.handle; self.attack_target = t; self.command = "WaitAttackTarget"; return true
 end
 Moves = {}
 Archer.TrySetCommandImportance = function(self, imp, cmd, p)
   if cmd == "CmdGotoPos" then Moves[#Moves + 1] = { x = p[1], y = p[2] } end
   self.command = cmd; return true
 end
-Archer.attack_target = Bug
-Clock = 1000
+Archer.attack_target = Far
+-- A bow and a knife; the knife's timer is what weapon_next_attack shows after a stab.
+Resources = { Bow = { AttackType = "ranged" }, Knife = { AttackType = "melee" } }
+Archer.GetAttackWeapons = function(self) return "Bow", "Knife" end
+Archer.GetNextAttackTime = function(self, w) return w == "Bow" and self.bow_next or 0 end
+Clock = 10000
+function GameTime() return Clock end
 function RealTime() return Clock end
 """
+
+# Drafted, toggle on, standing and shooting at Far; Bug (8 m) is after her.
+FIGHTING = ("Archer.sad_skirmish = true; Archer.drafted = true; Archer.command = 'WaitAttackTarget';"
+            "Bug.attack_target = Archer")
 
 
 @pytest.fixture
@@ -37,18 +51,24 @@ def sm(mod):
     return rt, AC.Skirmish
 
 
+def reload(rt, ms):
+    """The archer just fired: her weapon is ready again in `ms` game ms."""
+    rt.execute(f"Archer.bow_next = Clock + {ms}")
+
+
 def test_installs_the_toggle_once(sm):
     rt, SM = sm
     g = rt.globals()
     assert SM.install_restriction() and SM.install_restriction()
-    restr = g.g_Classes.Human.UnitRestrictions
-    assert len(restr) == 2 and restr[2].id == "sad_skirmish" and restr[2].condition(g.Archer) is True
+    restr = [r for r in g.g_Classes.Human.UnitRestrictions.values() if r.id == "sad_skirmish"]
+    assert len(restr) == 1 and restr[0].condition(g.Archer) is True
     assert g.g_Classes.Human.sad_skirmish is False
 
 
-def test_kites_only_drafted_toggled_survivors_from_their_pursuer(sm):
+def test_runs_only_while_reloading_with_a_pursuer_too_close(sm):
     rt, SM = sm
     g, ex = rt.globals(), rt.execute
+    reload(rt, 3000)
     assert SM.tick() == 0  # toggle off
     ex("Archer.sad_skirmish = true")
     assert SM.tick() == 0  # not drafted: the game's AI decides
@@ -59,35 +79,109 @@ def test_kites_only_drafted_toggled_survivors_from_their_pursuer(sm):
     ex("Bug.command = 'CmdForcedApproach'; Archer.Movement = 75000")
     assert SM.tick() == 0  # slowed: holds ground
     ex("Archer.Movement = 100000")
+    reload(rt, 0)
+    assert SM.tick() == 0  # weapon ready: stand and shoot
+    reload(rt, 500)
+    assert SM.tick() == 0  # almost reloaded: not worth a run (min_run_ms)
+    reload(rt, 3000)
     assert SM.tick() == 1 and len(g.Moves) == 1
-    assert g.Moves[1].x == -15750 and g.Moves[1].y == 0  # straight away, bug ends at 95% of 25 m
-    ex("Clock = 1500")
-    SM.tick()
-    assert g.Archer.command == "CmdGotoPos"  # still chased: keeps going
-    ex("Bug.dead = true; Clock = 2000")
-    SM.tick()  # pursuer (and target) dead, last enemy gone: stops where she is
-    assert g.Archer.command == "CmdDraftMode" and g.Attacks == 0
+    # Away from Bug (8 m, weighs most) and Far (20 m), both on the +x side.
+    assert g.Moves[1].x < -10000 and g.Moves[1].y == 0
+    assert SM.is_stepping(g.Archer) and SM.stats().steps_back == 1
 
 
-def test_returns_to_target_and_pins_against_a_fast_pursuer(sm):
+def test_turns_and_fires_at_the_closest_enemy_once_reloaded(sm):
     rt, SM = sm
     g, ex = rt.globals(), rt.execute
-    ex("Archer.sad_skirmish = true; Archer.drafted = true; Archer.command = 'WaitAttackTarget'; Bug.attack_target = Archer")
+    ex(FIGHTING)
+    reload(rt, 3000)
     assert SM.tick() == 1
-    ex("Archer.command = 'CmdDraftMode'")
-    SM.tick()  # arrived: back on her own target
-    assert g.Attacks == 1 and g.Archer.attack_target.handle == 20
-    ex("Bug.at = { -12000, 0 }; Archer.at = { -15750, 0 }; Clock = 3000")
-    assert SM.tick() == 1  # second step within 8 s: pinned now
-    ex("Archer.command = 'WaitAttackTarget'; Bug.at = { -14000, 0 }; Clock = 5000")
-    assert SM.tick() == 0  # pinned: stands and shoots
-    ex("Clock = 12000")
-    assert SM.tick() == 1  # pin over
-    assert SM.state.pins == 1
+    ex("Clock = 11000; Archer.at = { -4000, 0 }")  # bug 12 m back: still in the danger band
+    assert SM.tick() == 1 and len(g.Attacks) == 0  # still reloading: keeps running
+    ex("Clock = 12700; Archer.at = { -5000, 0 }")  # 300 ms left: inside lead_ms, bug 13 m back
+    SM.tick()
+    assert list(g.Attacks.values()) == [20]  # the closest (Bug), not her old target (Far)
+    assert not SM.is_stepping(g.Archer) and g.Archer.command == "WaitAttackTarget"
+    # Fired again: run again.
+    reload(rt, 3000)
+    ex("Bug.at = { 0, 0 }")
+    assert SM.tick() == 1 and len(g.Moves) == 2
+
+
+def test_keeps_running_with_a_pursuer_at_her_heels_but_not_forever(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING)
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    ex("Clock = 12700; Bug.at = { -2000, 0 }; Archer.at = { -5000, 0 }")  # ready, bug 3 m behind
+    assert SM.tick() == 1 and len(g.Attacks) == 0  # heels: keep running
+    ex("Clock = 13500")
+    assert SM.tick() == 1 and len(g.Attacks) == 0  # 800 ms past ready: still within the grace
+    ex("Clock = 14200")
+    SM.tick()  # 1.5 s past ready: turns and fires anyway
+    assert list(g.Attacks.values()) == [20] and SM.stats().pinned == 1
+
+
+def test_stops_when_no_pursuer_is_close_any_more(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING)
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    ex("Clock = 10500; Bug.attack_target = HandleToObject[2]")  # turned on someone else
+    SM.tick()
+    assert not SM.is_stepping(g.Archer) and list(g.Attacks.values()) == [20]
+
+
+def test_runs_on_at_the_end_of_a_run_while_still_chased(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING)
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    ex("Clock = 11000; Archer.command = 'CmdDraftMode'; Archer.at = { -12000, 0 }; Bug.at = { -6000, 0 }")
+    assert SM.tick() == 1 and len(g.Moves) == 2 and len(g.Attacks) == 0
+
+
+def test_fight_over_and_player_orders_end_a_run(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING)
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    ex("Archer.command = 'CmdAttack'")  # the player gave her an order mid-run
+    SM.tick()
+    assert not SM.is_stepping(g.Archer) and len(g.Attacks) == 0
+    ex("Archer.command = 'WaitAttackTarget'")
+    assert SM.tick() == 1
+    ex("Bug.dead = true; Far.dead = true")
+    SM.tick()  # no enemies left: stops where she is
+    assert g.Archer.command == "CmdDraftMode" and not SM.is_stepping(g.Archer)
+
+
+def test_slowed_mid_run_stands_and_fights(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING)
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    ex("Archer.Movement = 75000")
+    SM.tick()
+    assert not SM.is_stepping(g.Archer) and list(g.Attacks.values()) == [20]
 
 
 def test_melee_fighters_are_left_alone(sm):
     rt, SM = sm
-    rt.execute("Archer.sad_skirmish = true; Archer.drafted = true; Archer.command = 'WaitAttackTarget';"
-               "Bug.attack_target = Archer; Archer.GetAttackRange = function() return 1500 end")
+    rt.execute(FIGHTING + "; Archer.GetAttackRange = function() return 1500 end")
+    reload(rt, 3000)
     assert SM.tick() == 0
+
+
+def test_reload_is_the_ranged_weapons_not_the_last_weapons(sm):
+    rt, SM = sm
+    g = rt.globals()
+    rt.execute("Archer.bow_next = Clock + 2000; Archer.weapon_next_attack = Clock + 9000")
+    assert SM.ranged_weapon(g.Archer) == "Bow" and SM.reload_left(g.Archer) == 2000
+    rt.execute("Archer.GetNextAttackTime = nil")  # older builds: fall back to the field
+    assert SM.reload_left(g.Archer) == 9000

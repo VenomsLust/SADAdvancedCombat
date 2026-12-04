@@ -21,8 +21,11 @@ if not AC then AC = {}; rawset(_G, "AdvancedCombat", AC) end
 AC.Version = "1.0.0"
 
 AC.Config = AC.Config or {
-	tick_ms = 500,
+	tick_ms = 250,
 	install_every_ms = 3000,
+	-- Enemies come from the game's threat notifications (g_NotificationObjs).
+	notifications = { "AnimalAttack", "AnimalAttack_Spawned", "AnimalsBerserk",
+		"RobotAttack", "RobotAttack_Spawned", "AnimalPest_Spawned" },
 }
 
 ---------------------------------------------------------------- helpers
@@ -63,6 +66,17 @@ function U.real_time()
 		if ok and type(t) == "number" then return t end
 	end
 	return 0
+end
+
+-- Game time (ms; stops while paused, runs faster at higher speeds). Weapon
+-- cooldowns are in game time.
+function U.game_time()
+	local fn = U.global("GameTime")
+	if type(fn) == "function" then
+		local ok, t = pcall(fn)
+		if ok and type(t) == "number" then return t end
+	end
+	return U.real_time()
 end
 
 function U.log(msg)
@@ -153,6 +167,57 @@ function U.survivors()
 	local p = U.global("UIPlayer")
 	local list = type(p) == "table" and p.labels and p.labels.Survivors
 	return type(list) == "table" and list or {}
+end
+
+-- Living enemies from the game's threat notifications: { obj, pos, command,
+-- active } (active: coming at someone, not idle / eating / sleeping / fleeing).
+local PASSIVE = { Idle = true, CmdEat = true, CmdSleep = true, CmdRoam = true,
+	CmdDespawn = true, Flee = true, CmdIdle = true }
+function U.enemies()
+	local objs = U.global("g_NotificationObjs")
+	if type(objs) ~= "table" then return {} end
+	local out, seen = {}, {}
+	for _, id in ipairs(AC.Config.notifications) do
+		local list = objs[id]
+		for _, o in ipairs(type(list) == "table" and list or {}) do
+			if not seen[o] and U.valid(o) and not U.call(o, "IsDead") then
+				seen[o] = true
+				local p = U.pos_of(o)
+				if p then
+					local cmd = U.field(o, "command")
+					out[#out + 1] = { obj = o, pos = p, command = cmd, active = not PASSIVE[cmd or ""] }
+				end
+			end
+		end
+	end
+	return out
+end
+
+-- A weapon's definition (Resources[id]), or nil.
+function U.weapon_def(id)
+	local res = U.global("Resources")
+	local def = type(res) == "table" and id and res[id]
+	return type(def) == "table" and def or nil
+end
+
+-- Drafted (manually controlled), conscious, living survivors with `toggle` on.
+function U.drafted_with(toggle)
+	local out = {}
+	for _, s in ipairs(U.survivors()) do
+		if U.valid(s) and U.field(s, toggle) == true and U.call(s, "IsManuallyControlled")
+			and not U.call(s, "IsUnconscious") and not U.call(s, "IsDead") then
+			out[#out + 1] = s
+		end
+	end
+	return out
+end
+
+-- Some survivor has `toggle` on (cheap check for a feature's active()).
+function U.any_with(toggle)
+	for _, s in ipairs(U.survivors()) do
+		if U.field(s, toggle) == true then return true end
+	end
+	return false
 end
 
 -- A table with weak keys (per-unit state: dead units drop out).
