@@ -76,7 +76,7 @@ def test_runs_only_while_reloading_with_a_pursuer_too_close(sm):
     assert SM.tick() == 0  # the bug is after someone else
     ex("Bug.command = 'Idle'; Bug.attack_target = Archer")
     assert SM.tick() == 0  # idle bugs are ignored
-    ex("Bug.command = 'CmdForcedApproach'; Archer.Movement = 75000")
+    ex("Bug.command = 'CmdForcedApproach'; Archer.Movement = 45000")
     assert SM.tick() == 0  # slowed: holds ground
     ex("Archer.Movement = 100000")
     reload(rt, 0)
@@ -166,7 +166,7 @@ def test_slowed_mid_run_stands_and_fights(sm):
     ex(FIGHTING)
     reload(rt, 3000)
     assert SM.tick() == 1
-    ex("Archer.Movement = 75000")
+    ex("Archer.Movement = 45000")
     SM.tick()
     assert not SM.is_stepping(g.Archer) and list(g.Attacks.values()) == [20]
 
@@ -185,3 +185,140 @@ def test_reload_is_the_ranged_weapons_not_the_last_weapons(sm):
     assert SM.ranged_weapon(g.Archer) == "Bow" and SM.reload_left(g.Archer) == 2000
     rt.execute("Archer.GetNextAttackTime = nil")  # older builds: fall back to the field
     assert SM.reload_left(g.Archer) == 9000
+
+
+ALLY = """
+Ally = HandleToObject[2]
+Ally.IsManuallyControlled = function(self) return true end
+Ally.GetAttackRange = function(self) return 25000 end
+Ally.GetPos = function(self) return point(self.at[1], self.at[2], 0) end
+"""
+
+
+def test_runs_into_an_allys_firing_range(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    # Straight away is -x; the ally stands off to the +y side, 28 m out: a 30 degree
+    # turn ends 20.5 m from them, inside 90% of their 25 m range.
+    ex(FIGHTING + ALLY + "; Ally.at = { -10000, 28000 }")
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    m = g.Moves[1]
+    assert m.x < -10000 and m.y > 5000
+    assert ((m.x + 10000) ** 2 + (m.y - 28000) ** 2) ** 0.5 <= 22500
+    assert SM.stats().covered_runs == 1
+
+
+def test_runs_straight_away_when_cut_off_from_allies(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + ALLY + "; Ally.at = { 30000, 0 }")  # beyond the bugs
+    reload(rt, 3000)
+    assert SM.tick() == 1 and g.Moves[1].y == 0 and SM.stats().covered_runs == 0
+
+
+def test_no_ally_cover_setting_runs_straight(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    SM.Config.ally_cover = False
+    ex(FIGHTING + ALLY + "; Ally.at = { -10000, 28000 }")
+    reload(rt, 3000)
+    assert SM.tick() == 1 and g.Moves[1].y == 0
+
+
+def test_a_path_past_an_enemy_is_not_taken(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    # A third bug stands on the covered 30 degree path, 9.5 m out.
+    ex(FIGHTING + ALLY + """; Ally.at = { -10000, 28000 }
+      Blocker = make("Skarabei", 23, { Name = "Blocker", command = "CmdForcedApproach", at = { -8200, 4700 } })
+      Blocker.IsDead = function(self) return false end
+      Blocker.GetPos = function(self) return point(self.at[1], self.at[2], 0) end
+      table.insert(g_NotificationObjs.AnimalAttack, Blocker)""")
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    m = g.Moves[1]
+    # Whatever it chose, the path keeps 5 m from the blocker beyond its first fifth.
+    bx, by = -8200, 4700
+    for i in range(20, 101):
+        px, py = m.x * i / 100, m.y * i / 100
+        assert ((px - bx) ** 2 + (py - by) ** 2) ** 0.5 >= 5000
+
+
+# Drafted, toggle on, standing and shooting; Bug charges past 3 m away, after someone else.
+CROWDED = ("Archer.sad_skirmish = true; Archer.drafted = true; Archer.command = 'WaitAttackTarget';"
+           "Bug.attack_target = HandleToObject[2]; Bug.at = { 3000, 0 }")
+
+
+def test_steps_back_from_a_bug_too_close_that_is_after_someone_else(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(CROWDED)
+    reload(rt, 0)
+    assert SM.tick() == 0  # weapon ready: stand and shoot
+    reload(rt, 3000)
+    assert SM.tick() == 1 and len(g.Moves) == 1
+    m = g.Moves[1]
+    assert m.x < 0 and abs(((m.x ** 2 + m.y ** 2) ** 0.5) - 4000) <= 2  # a 4 m step, away from it
+    assert SM.is_stepping(g.Archer) and SM.stats().back_steps == 1 and SM.stats().steps_back == 0
+    ex("Clock = 11000")
+    assert SM.tick() == 1 and len(g.Attacks) == 0  # still stepping, still reloading
+    ex("Archer.command = 'CmdDraftMode'; Archer.at = { -4000, 0 }")
+    SM.tick()  # arrived: turn and fire at the closest
+    assert list(g.Attacks.values()) == [20] and not SM.is_stepping(g.Archer)
+
+
+def test_back_step_ends_when_the_weapon_is_ready(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(CROWDED)
+    reload(rt, 1000)
+    assert SM.tick() == 1
+    ex("Clock = 10700")  # 300 ms left: inside lead_ms
+    SM.tick()
+    assert list(g.Attacks.values()) == [20]
+
+
+def test_back_step_becomes_a_run_when_the_bug_turns_on_them(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(CROWDED)
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    ex("Bug.attack_target = Archer; Archer.command = 'CmdDraftMode'; Archer.at = { -4000, 0 }; Clock = 10500")
+    assert SM.tick() == 1 and len(g.Moves) == 2  # end of the step, chased and reloading: a full run
+    m = g.Moves[2]
+    assert ((m.x + 4000) ** 2 + m.y ** 2) ** 0.5 > 5000
+
+
+def test_no_back_step_when_bugs_keep_their_distance(sm):
+    rt, SM = sm
+    rt.execute(CROWDED + "; Bug.at = { 7000, 0 }")  # 7 m, after someone else: not crowding
+    reload(rt, 3000)
+    assert SM.tick() == 0
+
+
+def test_slowed_is_relative_to_their_normal_speed(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex("Archer.GetBase = function(self, prop) return 100000 end")
+    ex("Archer.Movement = 80000")  # "It's dark": -20%, not slowed
+    assert not SM.is_slow(g.Archer)
+    ex("Archer.Movement = 49000")
+    assert SM.is_slow(g.Archer)  # under 50% of 100%
+    # Hardworking (+25%, a trait): normal is 125%, so slowed under 62.5%.
+    ex("""Archer.modifications = { Movement = {
+      { add = 25000, container = { class = "Trait", id = "Hardworking" } },
+      { add = -20000, container = { class = "HappinessFactor", id = "Darkness" } } } }""")
+    assert SM.normal_speed(g.Archer) == 125000
+    ex("Archer.Movement = 60000")
+    assert SM.is_slow(g.Archer)
+    ex("Archer.Movement = 65000")
+    assert not SM.is_slow(g.Archer)
+
+
+def test_slowed_without_a_base_value_assumes_100_percent(sm):
+    rt, SM = sm
+    g = rt.globals()
+    rt.execute("Archer.Movement = 45000")
+    assert SM.normal_speed(g.Archer) == 100000 and SM.is_slow(g.Archer)
