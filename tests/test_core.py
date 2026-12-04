@@ -1,0 +1,92 @@
+"""The Advanced Combat core: mod files, feature registry and the loop."""
+
+import re
+
+from conftest import MOD, code_files
+
+
+def test_core_loads_first_and_items_match_metadata():
+    files = code_files()
+    assert files[0] == "Code/AdvancedCombat.lua"
+    items = re.findall(r"'CodeFileName', \"([^\"]+)\"", (MOD / "items.lua").read_text(encoding="utf-8"))
+    assert items == files
+    assert all((MOD / f).is_file() for f in files)
+    meta = (MOD / "metadata.lua").read_text(encoding="utf-8")
+    assert "'id', \"AdvancedCombat\"" in meta
+
+
+def test_features_register_in_load_order(mod):
+    rt, AC = mod()
+    names = [AC.features[i].name for i in range(1, len(AC.features) + 1)]
+    assert names[0] == "Skirmish"
+    assert rt.eval("rawequal")(AC.by_name.Skirmish, AC.Skirmish)
+
+
+def test_loads_without_leaking_globals(mod):
+    rt, AC = mod()
+    g = rt.globals()
+    # Mod globals live in the mod's env, not the game's _G.
+    assert g.AdvancedCombat is None and AC is not None
+
+
+def test_step_installs_when_due_and_ticks_active_features_only(mod):
+    rt, AC = mod()
+    fake = rt.eval("""function(name, on)
+      return {
+        install = function() Log[#Log + 1] = name .. ".install" end,
+        active = function() return on end,
+        tick = function() Log[#Log + 1] = name .. ".tick" end,
+      }
+    end""")
+    AC.features = rt.table_from([])
+    AC.register("On", fake("On", True))
+    AC.register("Off", fake("Off", False))
+    rt.execute("Log = {}")  # register() installs immediately: start counting after it
+    AC.last_install = None
+    AC.step(10000)
+    AC.step(10500)  # install not due again yet
+    assert list(rt.globals().Log.values()) == ["On.install", "Off.install", "On.tick", "On.tick"]
+
+
+def test_a_failing_feature_does_not_stop_the_others(mod):
+    rt, AC = mod()
+    rt.execute("Ticks = 0")
+    AC.features = rt.table_from([])
+    AC.register("Broken", rt.eval("{ tick = function() error('boom') end }"))
+    AC.register("Fine", rt.eval("{ tick = function() Ticks = Ticks + 1 end }"))
+    AC.step(0)
+    assert rt.globals().Ticks == 1
+
+
+def test_describe_lists_features_settings_and_stats(mod):
+    rt, AC = mod()
+    d = AC.describe()
+    assert d.api == 1 and d.version == AC.Version
+    sk = d.features.Skirmish
+    assert sk.toggle == "sad_skirmish" and sk.config.give == 0.45
+    assert sk.config.notifications is None  # only plain settings
+    assert sk.stats.steps_back == 0
+
+
+def test_set_checks_names_and_types_and_clamps(mod):
+    rt, AC = mod()
+    assert AC.set("Skirmish", "give", 0.3) == 0.3 and AC.Skirmish.Config.give == 0.3
+    assert AC.set("Skirmish", "give", 5) == 0.6  # clamped to Limits
+    assert AC.set("Skirmish", "give", "0.25") == 0.25  # numbers from strings
+    value, err = AC.set("Skirmish", "nope", 1)
+    assert value is None and "no setting" in err
+    value, err = AC.set("Skirmish", "give", True)
+    assert value is None and "number" in err
+    value, err = AC.set("Nope", "give", 1)
+    assert value is None and "no feature" in err
+
+
+def test_toggle_uses_the_panel_setter(mod):
+    rt, AC = mod()
+    rt.execute("""Unit = { handle = 7, Calls = 0 }
+      function Unit:rfnSetRestriction(id, v) self.Calls = self.Calls + 1; self[id] = v end""")
+    u = rt.globals().Unit
+    assert AC.toggle("Skirmish", u, True) and u.sad_skirmish is True and u.Calls == 1
+    assert AC.is_on("Skirmish", u)
+    assert AC.toggle("Skirmish", u, False) and u.sad_skirmish is False
+    assert not AC.is_on("Skirmish", u)

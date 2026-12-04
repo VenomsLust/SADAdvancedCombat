@@ -1,0 +1,315 @@
+-- Advanced Combat: the shared core. Loaded first; every feature file after it
+-- registers itself with AC.register(name, feature).
+--
+-- Other mods use the public API below (AC.describe / set / toggle / is_on).
+--
+-- A feature is a table with any of:
+--   install()   called on load and every Config.install_every_ms (idempotent:
+--               add restrictions, UI entries, ...); returns true once in place
+--   active()    true when tick() has work to do (cheap check)
+--   tick()      one pass of the feature's logic, every Config.tick_ms (real time)
+-- Errors in one feature are caught and printed; they never stop the others.
+--
+-- The mod sandbox has no math library and errors on undefined globals, so
+-- every engine global is read with rawget (AC.global) and every engine call is
+-- pcall'ed (AC.call). All code files of the mod share one environment, so the
+-- AdvancedCombat table set here is visible to the feature files.
+
+local AC = rawget(_G, "AdvancedCombat")
+if not AC then AC = {}; rawset(_G, "AdvancedCombat", AC) end
+
+AC.Version = "1.0.0"
+
+AC.Config = AC.Config or {
+	tick_ms = 500,
+	install_every_ms = 3000,
+}
+
+---------------------------------------------------------------- helpers
+
+local U = {}
+AC.Util = U
+
+function U.global(name)
+	local ok, v = pcall(rawget, _G, name)
+	if ok then return v end
+end
+
+function U.call(obj, method, ...)
+	local fn = obj and obj[method]
+	if type(fn) ~= "function" then return nil end
+	local ok, a, b = pcall(fn, obj, ...)
+	if ok then return a, b end
+end
+
+function U.field(obj, name)
+	local ok, v = pcall(function() return obj[name] end)
+	if ok then return v end
+end
+
+function U.valid(obj)
+	local fn = U.global("IsValid")
+	if type(fn) == "function" then
+		local ok, r = pcall(fn, obj)
+		return ok and r and true or false
+	end
+	return type(obj) == "table"
+end
+
+function U.real_time()
+	local fn = U.global("RealTime")
+	if type(fn) == "function" then
+		local ok, t = pcall(fn)
+		if ok and type(t) == "number" then return t end
+	end
+	return 0
+end
+
+function U.log(msg)
+	local p = U.global("print")
+	if p then pcall(p, "[AdvancedCombat] " .. tostring(msg)) end
+end
+
+-- Translated text when T() is available, else the plain string.
+function U.text(id, s)
+	local T = U.global("T")
+	if type(T) == "function" then
+		local ok, v = pcall(T, id, s)
+		if ok and v then return v end
+	end
+	return s
+end
+
+-- An object's position as { x = , y = } (mm), or nil.
+function U.pos_of(obj)
+	local p = U.call(obj, "GetPos")
+	if type(p) ~= "table" and type(p) ~= "userdata" then return nil end
+	local ok, x, y = pcall(function()
+		if type(p.x) == "function" then return p:x(), p:y() end
+		return p[1], p[2]
+	end)
+	if ok and type(x) == "number" then return { x = x, y = y } end
+end
+
+function U.isqrt(n)
+	local sq = U.global("sqrt")
+	if type(sq) == "function" then
+		local ok, r = pcall(sq, n // 1)
+		if ok and type(r) == "number" then return r end
+	end
+	return (n + 0.0) ^ 0.5 // 1
+end
+
+function U.dist(p, q)
+	if not p or not q then return nil end
+	local dx, dy = p.x - q.x, p.y - q.y
+	return U.isqrt(dx * dx + dy * dy)
+end
+
+function U.point(x, y, z)
+	local fn = U.global("point")
+	if type(fn) == "function" then
+		local ok, p = pcall(fn, x // 1, y // 1, z)
+		if ok then return p end
+	end
+	return { x, y, z }
+end
+
+-- A passable point at (or near) x, y on the walkable surface.
+function U.walkable(x, y)
+	local z
+	local wz = U.global("GetWalkableZ")
+	if type(wz) == "function" then
+		local ok, gz = pcall(wz, U.point(x, y))
+		if ok then z = gz end
+	end
+	local p = U.point(x, y, z)
+	local terr = U.global("terrain")
+	if type(terr) == "table" and type(terr.FindPassable) == "function" then
+		local ok, q = pcall(terr.FindPassable, p, 0, 3000)
+		if ok and q then return q end
+	end
+	return p
+end
+
+-- The unit's attack target (GetAttackTarget exists only in developer builds).
+function U.target_of(o)
+	local fn = o and o.GetAttackTarget
+	if type(fn) == "function" then
+		local ok, t = pcall(fn, o)
+		if ok then return t end
+	end
+	return U.field(o, "attack_target")
+end
+
+-- The importance the UI uses for orders to drafted units.
+function U.draft_importance()
+	local c = U.global("const")
+	return type(c) == "table" and c.CommandImportance and c.CommandImportance.CmdDraftMode or 50
+end
+
+-- The player's survivors.
+function U.survivors()
+	local p = U.global("UIPlayer")
+	local list = type(p) == "table" and p.labels and p.labels.Survivors
+	return type(list) == "table" and list or {}
+end
+
+-- A table with weak keys (per-unit state: dead units drop out).
+function U.weak() return setmetatable({}, { __mode = "k" }) end
+
+-- Adds a toggle to every survivor's Other restrictions (character panel).
+-- The panel's checkbox calls rfnSetRestriction(id, value), which sets unit[id].
+-- spec: { id, display_name, rollover_text, condition = function(unit) }.
+function U.install_restriction(spec)
+	local classes = U.global("g_Classes")
+	local human = type(classes) == "table" and classes.Human
+	local list = type(human) == "table" and human.UnitRestrictions
+	if type(list) ~= "table" then return false end
+	for _, r in ipairs(list) do
+		if r.id == spec.id then return true end
+	end
+	list[#list + 1] = {
+		id = spec.id,
+		display_name = spec.display_name,
+		rollover_title = spec.rollover_title or spec.display_name,
+		rollover_text = spec.rollover_text,
+		default = false,
+		condition = spec.condition,
+	}
+	if rawget(human, spec.id) == nil then human[spec.id] = false end
+	return true
+end
+
+---------------------------------------------------------------- features
+
+AC.features = AC.features or {}   -- in load order
+AC.by_name = AC.by_name or {}
+
+function AC.register(name, feature)
+	feature.name = name
+	if not AC.by_name[name] then AC.features[#AC.features + 1] = feature end
+	AC.by_name[name] = feature
+	AC[name] = feature
+	if feature.install then pcall(feature.install) end
+	return feature
+end
+
+---------------------------------------------------------------- public API
+-- For other mods (e.g. the SAD Bridge). Each mod runs in its own environment,
+-- so they find this table through the game's ModsLoaded list
+-- (mod.id == "AdvancedCombat", mod.env.AdvancedCombat) and check AC.API.
+--
+-- A feature may declare:
+--   Version         string
+--   toggle          id of its per-survivor toggle (a field on the unit, shown
+--                   in the Other restrictions; set with rfnSetRestriction)
+--   Config          its settings (numbers, booleans, strings)
+--   Limits          { key = { min, max } } for numeric settings
+--   stats()         a small table of counters for status views
+
+AC.API = 1
+
+local function copy_settings(cfg)
+	local out = {}
+	for k, v in pairs(cfg or {}) do
+		local t = type(v)
+		if t == "number" or t == "boolean" or t == "string" then out[k] = v end
+	end
+	return out
+end
+
+-- { version, api, features = { [name] = { version, toggle, config, limits, stats } } }
+function AC.describe()
+	local features = {}
+	for _, f in ipairs(AC.features) do
+		local d = { version = f.Version, toggle = f.toggle, config = copy_settings(f.Config), limits = f.Limits }
+		if type(f.stats) == "function" then
+			local ok, s = pcall(f.stats)
+			if ok then d.stats = s end
+		end
+		features[f.name] = d
+	end
+	return { version = AC.Version, api = AC.API, features = features }
+end
+
+-- Changes one setting. Only existing settings of the same type; numbers are
+-- clamped to the feature's Limits. Returns the value set, or nil and an error.
+function AC.set(name, key, value)
+	local f = AC.by_name[name]
+	if not f then return nil, "no feature '" .. tostring(name) .. "'" end
+	local cfg = f.Config
+	local cur = type(cfg) == "table" and cfg[key]
+	local t = type(cur)
+	if t ~= "number" and t ~= "boolean" and t ~= "string" then
+		return nil, name .. " has no setting '" .. tostring(key) .. "'"
+	end
+	if t == "number" then value = tonumber(value) end
+	if type(value) ~= t then return nil, name .. "." .. key .. " must be a " .. t end
+	local lim = f.Limits and f.Limits[key]
+	if t == "number" and type(lim) == "table" then
+		if lim[1] and value < lim[1] then value = lim[1] end
+		if lim[2] and value > lim[2] then value = lim[2] end
+	end
+	cfg[key] = value
+	return value
+end
+
+-- Turns a feature's per-survivor toggle on or off, the way the panel's
+-- checkbox does. Returns true, or nil and an error.
+function AC.toggle(name, unit, on)
+	local f = AC.by_name[name]
+	if not f then return nil, "no feature '" .. tostring(name) .. "'" end
+	if not f.toggle then return nil, name .. " has no per-survivor toggle" end
+	if not U.valid(unit) then return nil, "not a valid unit" end
+	on = on and true or false
+	if type(unit.rfnSetRestriction) == "function" then
+		U.call(unit, "rfnSetRestriction", f.toggle, on)
+	end
+	if U.field(unit, f.toggle) ~= on then unit[f.toggle] = on end
+	return true
+end
+
+function AC.is_on(name, unit)
+	local f = AC.by_name[name]
+	return f and f.toggle and U.field(unit, f.toggle) == true or false
+end
+
+local function run(feature, what)
+	local fn = feature[what]
+	if type(fn) ~= "function" then return true end
+	local ok, r = pcall(fn)
+	if not ok then U.log(feature.name .. " " .. what .. " error: " .. tostring(r)) end
+	return ok, r
+end
+
+-- One pass of the loop at real time `now`: installs (when due) and ticks
+-- every active feature.
+function AC.step(now)
+	if now - (AC.last_install or -1e9) >= AC.Config.install_every_ms then
+		for _, f in ipairs(AC.features) do run(f, "install") end
+		AC.last_install = now
+	end
+	for _, f in ipairs(AC.features) do
+		local ok, active = true, true
+		if f.active then ok, active = run(f, "active") end
+		if ok and active then run(f, "tick") end
+	end
+end
+
+function AC.Start()
+	if AC.running then return end
+	local create, sleep = U.global("CreateRealTimeThread"), U.global("Sleep")
+	if type(create) ~= "function" or type(sleep) ~= "function" then return end
+	AC.running = true
+	create(function()
+		while AC.running do
+			AC.step(U.real_time())
+			sleep(AC.Config.tick_ms)
+		end
+	end)
+end
+
+-- The thread first runs after loading, so features registered by the later
+-- code files are in the list by then.
+AC.Start()
