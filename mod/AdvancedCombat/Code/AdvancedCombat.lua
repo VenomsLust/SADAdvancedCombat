@@ -200,12 +200,20 @@ function U.weapon_def(id)
 	return type(def) == "table" and def or nil
 end
 
--- Drafted (manually controlled), conscious, living survivors with `toggle` on.
+-- Is the survivor piloting a mech? The mech does the fighting then, and any
+-- order to the pilot (e.g. a Skirmish run) would pull them out of it.
+function U.in_mech(s)
+	local m = U.field(s, "operated_mech")
+	return m ~= nil and m ~= false
+end
+
+-- Drafted (manually controlled), conscious, living survivors with `toggle` on,
+-- not piloting a mech.
 function U.drafted_with(toggle)
 	local out = {}
 	for _, s in ipairs(U.survivors()) do
 		if U.valid(s) and U.field(s, toggle) == true and U.call(s, "IsManuallyControlled")
-			and not U.call(s, "IsUnconscious") and not U.call(s, "IsDead") then
+			and not U.call(s, "IsUnconscious") and not U.call(s, "IsDead") and not U.in_mech(s) then
 			out[#out + 1] = s
 		end
 	end

@@ -150,7 +150,7 @@ function SM.allies()
 	local out = {}
 	for _, s in ipairs(U.survivors()) do
 		if U.valid(s) and U.call(s, "IsManuallyControlled") and not U.call(s, "IsUnconscious")
-			and not U.call(s, "IsDead") then
+			and not U.call(s, "IsDead") and not U.in_mech(s) then
 			local r, p = U.call(s, "GetAttackRange"), U.pos_of(s)
 			if p and type(r) == "number" and r >= SM.Config.min_range_m * 1000 then
 				out[#out + 1] = { unit = s, pos = p, range = r }

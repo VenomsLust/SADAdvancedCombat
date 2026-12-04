@@ -322,3 +322,16 @@ def test_slowed_without_a_base_value_assumes_100_percent(sm):
     g = rt.globals()
     rt.execute("Archer.Movement = 45000")
     assert SM.normal_speed(g.Archer) == 100000 and SM.is_slow(g.Archer)
+
+
+def test_a_survivor_piloting_a_mech_is_left_alone(sm):
+    """The mech does the fighting; ordering the pilot would pull them out of it."""
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING)
+    ex("Archer.command = 'CmdOperateMech'; Archer.operated_mech = {}")
+    reload(rt, 3000)
+    assert SM.tick() == 0 and len(g.Moves) == 0
+    assert len(SM.allies()) == 0  # not ally cover either: the pilot's own range doesn't count
+    ex("Archer.operated_mech = false; Archer.command = 'WaitAttackTarget'")
+    assert SM.tick() == 1  # out of the mech: Skirmish again
