@@ -62,8 +62,8 @@ end
 function RO.install()
 	local ok = U.install_restriction({
 		id = RO.toggle,
-		display_name = U.text(904173124, "Ranged Weapons Only"),
-		rollover_text = U.text(904173125, "With a ranged weapon equipped, never switch to the melee weapon: step back to shoot instead."),
+		display_name = U.text(783702425676, "Ranged Weapons Only"),
+		rollover_text = U.text(780756910707, "With a ranged weapon equipped, never switch to the melee weapon: step back to shoot instead."),
 		condition = function(self)
 			local fn = self.IsSkillForbidden
 			return not (type(fn) == "function" and fn(self, "Combat"))

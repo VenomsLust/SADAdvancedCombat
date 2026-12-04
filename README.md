@@ -43,3 +43,7 @@ python -m venv .venv
 .venv\Scripts\pip install -e .[dev]
 .venv\Scripts\python -m pytest
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -44,8 +44,8 @@ local ATTACK_FLAGS = 904 -- COMBAT_FORCE_AGGRESSION | KEEP_TARGET | NO_DISENGAGE
 function HT.install()
 	return U.install_restriction({
 		id = HT.toggle,
-		display_name = U.text(904173122, "Hunt Threats"),
-		rollover_text = U.text(904173123, "When drafted and idle with no target, attack the closest threat nearby instead of standing there."),
+		display_name = U.text(575768345983, "Hunt Threats"),
+		rollover_text = U.text(367857719760, "When drafted and idle with no target, attack the closest threat nearby instead of standing there."),
 		condition = function(self)
 			local fn = self.IsSkillForbidden
 			return not (type(fn) == "function" and fn(self, "Combat"))

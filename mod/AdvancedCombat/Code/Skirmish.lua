@@ -84,8 +84,8 @@ local ATTACK_FLAGS = 904 -- COMBAT_FORCE_AGGRESSION | KEEP_TARGET | NO_DISENGAGE
 function SM.install_restriction()
 	return U.install_restriction({
 		id = SM.RESTRICTION_ID,
-		display_name = U.text(904173120, "Skirmish"),
-		rollover_text = U.text(904173121, "When drafted with a ranged weapon, run while reloading: when an enemy that is after you comes too close, run between shots, then turn and fire at the closest enemy."),
+		display_name = U.text(956413115295, "Skirmish"),
+		rollover_text = U.text(288779624563, "When drafted with a ranged weapon, run while reloading: when an enemy that is after you comes too close, run between shots, then turn and fire at the closest enemy."),
 		condition = function(self)
 			local fn = self.IsSkillForbidden
 			return not (type(fn) == "function" and fn(self, "Combat"))
