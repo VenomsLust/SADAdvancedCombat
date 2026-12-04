@@ -3,8 +3,9 @@
 --
 -- A drafted survivor with it on doesn't stand idle while threats are near:
 -- when they have no living target and stand idle (CmdDraftMode), they attack
--- the closest threat within radius_m, preferring ones that are coming at
--- someone over idle / grazing ones.
+-- the closest threat within their hunt radius (weapon range * range_factor,
+-- at least min_radius_m), preferring ones that are coming at someone over
+-- idle / grazing ones.
 --   * only idle drafted survivors: between shots the game reports
 --     WaitAttackTarget with no target, and re-ordering then interrupts the
 --     fight (the SAD Bridge's hold learnt this: 47 orders in 20 s);
@@ -19,15 +20,24 @@ local U = AC.Util
 
 local HT = AC.HuntThreats or {}
 
-HT.Version = "1.0.0"
+HT.Version = "1.1.0"
 HT.toggle = "ac_hunt_threats"
 
 HT.Config = HT.Config or {
-	radius_m = 50,       -- hunt threats this close (to the survivor)
+	range_factor = 2.0,  -- hunt threats within this many times the survivor's weapon range
+	min_radius_m = 20,   -- ... but at least this far (melee fighters)
 	retry_ms = 2000,     -- at most one order per survivor this often (game ms)
 }
 
-HT.Limits = { radius_m = { 5, 200 }, retry_ms = { 250, 30000 } }
+HT.Limits = { range_factor = { 1, 5 }, min_radius_m = { 0, 200 }, retry_ms = { 250, 30000 } }
+
+-- A survivor's hunt radius (mm): weapon range * range_factor, at least min_radius_m.
+function HT.radius(s)
+	local range = U.call(s, "GetAttackRange")
+	local r = type(range) == "number" and range * HT.Config.range_factor // 1 or 0
+	local floor = HT.Config.min_radius_m * 1000
+	return r > floor and r or floor
+end
 
 local ATTACK_FLAGS = 904 -- COMBAT_FORCE_AGGRESSION | KEEP_TARGET | NO_DISENGAGE | ANY_TARGET
 
@@ -73,14 +83,13 @@ function HT.tick()
 	if #enemies == 0 then return 0 end
 	local skirmish = AC.Skirmish
 	local now = U.game_time()
-	local radius = HT.Config.radius_m * 1000
 	local n = 0
 	for _, s in ipairs(hunters) do
 		if U.field(s, "command") == "CmdDraftMode" and not has_target(s)
 			and not (skirmish and skirmish.is_stepping and skirmish.is_stepping(s))
 			and now - (HT.state.last[s] or -1e9) >= HT.Config.retry_ms then
 			local pos = U.pos_of(s)
-			local t = pos and HT.pick(pos, enemies, radius)
+			local t = pos and HT.pick(pos, enemies, HT.radius(s))
 			if t then
 				HT.state.last[s] = now
 				if U.call(s, "TryAttackTargetReason", "DirectOrder", t, ATTACK_FLAGS) then

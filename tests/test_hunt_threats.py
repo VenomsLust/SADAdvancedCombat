@@ -18,6 +18,8 @@ g_NotificationObjs = { AnimalAttack = { Grazer, Runner, Distant } }
 Hunter = HandleToObject[1]
 Hunter.GetPos = function(self) return point(0, 0, 0) end
 Hunter.IsManuallyControlled = function(self) return self.drafted end
+Hunter.range = 25000  -- a short bow: hunts within 50 m
+Hunter.GetAttackRange = function(self) return self.range end
 Orders = {}
 Hunter.TryAttackTargetReason = function(self, r, t)
   Orders[#Orders + 1] = t.handle; self.attack_target = t; self.command = "WaitAttackTarget"; return true
@@ -62,7 +64,7 @@ def test_hunts_the_closest_active_threat_when_idle(ht):
     ex("Clock = 12000")
     assert HT.tick() == 1 and orders(rt) == [21, 20]  # only the grazer left in radius
     ex("Grazer.dead = true; Hunter.command = 'CmdDraftMode'; Hunter.attack_target = nil; Clock = 14000")
-    assert HT.tick() == 0  # the last one is 90 m away: outside radius_m
+    assert HT.tick() == 0  # the last one is 90 m away: outside 2 x 25 m
     assert HT.stats().orders == 2
 
 
@@ -73,3 +75,17 @@ def test_leaves_a_survivor_skirmish_has_running_alone(mod):
     assert AC.HuntThreats.tick() == 0
     AC.Skirmish.state.run[rt.globals().Hunter] = None
     assert AC.HuntThreats.tick() == 1
+
+
+def test_radius_scales_with_weapon_range(ht):
+    rt, HT = ht
+    g, ex = rt.globals(), rt.execute
+    assert HT.radius(g.Hunter) == 50000  # bow 25 m x 2
+    ex("Hunter.range = 50000")
+    assert HT.radius(g.Hunter) == 100000  # railgun 50 m x 2
+    ex("Hunter.range = 1500")
+    assert HT.radius(g.Hunter) == 20000  # knife: the 20 m floor
+    # With a railgun the 90 m bug is in reach.
+    ex("Hunter.range = 50000; Hunter.ac_hunt_threats = true; Hunter.drafted = true; Hunter.command = 'CmdDraftMode';"
+       "Grazer.dead = true; Runner.dead = true")
+    assert HT.tick() == 1 and orders(rt) == [22]
