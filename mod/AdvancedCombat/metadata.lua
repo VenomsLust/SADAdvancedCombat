@@ -4,6 +4,7 @@ return PlaceObj('ModDef', {
 	'id', "AdvancedCombat",
 	'content_path', "Mod/AdvancedCombat/",
 	'author', "VenomsLust",
+	'image', "Mod/AdvancedCombat/Images/Preview.jpg",
 	'version', 1,
 	'lua_revision', 373414,
 	'saved_with_revision', 373414,

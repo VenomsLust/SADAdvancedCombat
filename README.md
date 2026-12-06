@@ -29,6 +29,9 @@ environment, so they find the table through `ModsLoaded` (the entry with `id ==
 "AdvancedCombat"`, then `env.AdvancedCombat`). The SAD Bridge uses it for its
 `advanced_combat` command and `combat engage skirmish=true`.
 
+The Workshop preview is `mod/AdvancedCombat/Images/Preview.jpg` (1024×1024, under Steam's
+1 MB limit). Its full-size source is `art/preview-source.png`, which is not shipped.
+
 To add a feature: write `Code/<Feature>.lua`, list it in `metadata.lua` (`code`) and
 `items.lua`, add `docs/<feature>.md` and a row above, and add tests in `tests/`.
 
