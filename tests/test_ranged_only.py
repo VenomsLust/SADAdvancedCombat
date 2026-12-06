@@ -35,3 +35,40 @@ def test_wraps_the_game_method_only_once(mod):
     assert rt.eval("rawequal")(human.GetAttackWeapons, first)
     rt.execute("Archer.ac_ranged_only = true")
     assert weapons(rt) == ["Ranged_ShortBow"]  # not filtered twice into nothing
+
+
+# Another mod wrapping the same method on top of ours. Its patch re-wraps
+# whenever its wrapper isn't the class's method any more (a common pattern).
+OTHER_MOD = r"""
+OtherCalls = 0
+function OtherPatch()
+  local cur = g_Classes.Human.GetAttackWeapons
+  if cur == OtherWrapper then return end
+  OtherWrapper = function(self, ...)
+    OtherCalls = OtherCalls + 1
+    return cur(self, ...)
+  end
+  g_Classes.Human.GetAttackWeapons = OtherWrapper
+end
+"""
+
+
+def test_leaves_another_mods_wrapper_on_top(mod):
+    rt, AC = mod(SCENE + OTHER_MOD)
+    human = rt.globals().g_Classes.Human
+    rt.execute("OtherPatch()")
+    theirs = human.GetAttackWeapons
+    assert AC.RangedOnly.patch()
+    assert rt.eval("rawequal")(human.GetAttackWeapons, theirs)  # not wrapped again
+    rt.execute("Archer.ac_ranged_only = true")
+    assert weapons(rt) == ["Ranged_ShortBow"]  # ours still runs underneath theirs
+
+
+def test_no_wrapper_chain_with_a_rewrapping_mod(mod):
+    rt, AC = mod(SCENE + OTHER_MOD)
+    for _ in range(50):  # both install loops running for a few minutes
+        rt.execute("OtherPatch()")
+        AC.RangedOnly.patch()
+    rt.execute("OtherCalls = 0")
+    weapons(rt)
+    assert rt.globals().OtherCalls == 1  # one layer each, not a growing chain

@@ -15,8 +15,8 @@
 -- target too close and moves away (COMBAT_MOVE_AWAY) to shoot.
 --
 -- This wraps Human.GetAttackWeapons once (the wrapper is marked on the class
--- so a reload of the mod doesn't wrap it twice); survivors with the toggle off
--- get the game's answer unchanged.
+-- so a reload of the mod, or another mod wrapping over ours, doesn't make us
+-- wrap it twice); survivors with the toggle off get the game's answer unchanged.
 
 local AC = rawget(_G, "AdvancedCombat")
 local U = AC.Util
@@ -46,8 +46,13 @@ function RO.patch()
 	if type(human) ~= "table" then return false end
 	local current = rawget(human, "GetAttackWeapons")
 	if type(current) ~= "function" then return false end
+	-- The marker is a raw field of the class, so it's gone when the class is
+	-- rebuilt (a Lua reload) and we wrap the new method. While it's there our
+	-- wrapper is in place, even when another mod has wrapped over it: wrapping
+	-- again then would make the two mods wrap each other, a chain that grows
+	-- with every install pass.
 	local m = rawget(human, "AdvancedCombat_RangedOnly")
-	if not (type(m) == "table" and current == m.wrapper) then
+	if type(m) ~= "table" then
 		m = { original = current }
 		m.wrapper = function(self, ...)
 			return m.filter(self, m.original(self, ...))
