@@ -9,6 +9,7 @@
 | [Skirmish](docs/skirmish.md) | A per-survivor *Skirmish* toggle: drafted ranged fighters run while reloading, then turn and fire at the closest enemy. |
 | [Hunt Threats](docs/hunt-threats.md) | A per-survivor *Hunt Threats* toggle: drafted survivors left idle with no target attack the closest threat within twice their weapon range. |
 | [Ranged Weapons Only](docs/ranged-only.md) | A per-survivor *Ranged Weapons Only* toggle: survivors with a ranged weapon never switch to melee. |
+| [Help fight back attackers](docs/help-fight-back.md) | Extends the game's *Fight back attackers* (no toggle of its own): undrafted survivors join a fight near them before the enemy bites, and keep fighting while threats are in range. |
 
 ## Installing
 

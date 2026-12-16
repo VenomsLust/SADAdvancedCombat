@@ -15,4 +15,8 @@ PlaceObj('ModItemCode', {
 	'name', "RangedOnly",
 	'CodeFileName', "Code/RangedOnly.lua",
 }),
+PlaceObj('ModItemCode', {
+	'name', "HelpFightBack",
+	'CodeFileName', "Code/HelpFightBack.lua",
+}),
 }
