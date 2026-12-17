@@ -96,7 +96,11 @@ end
 
 -- An object's position as { x = , y = } (mm), or nil.
 function U.pos_of(obj)
-	local p = U.call(obj, "GetPos")
+	return U.xy(U.call(obj, "GetPos"))
+end
+
+-- An engine point as { x = , y = } (mm), or nil.
+function U.xy(p)
 	if type(p) ~= "table" and type(p) ~= "userdata" then return nil end
 	local ok, x, y = pcall(function()
 		if type(p.x) == "function" then return p:x(), p:y() end
@@ -205,6 +209,23 @@ end
 function U.in_mech(s)
 	local m = U.field(s, "operated_mech")
 	return m ~= nil and m ~= false
+end
+
+-- The tower (FortificationTower) the unit stands on, or nil. The game sets
+-- on_tower while climbing up (HumanoidCompositeBody:TraverseTower) and clears it
+-- on the way down or a fall.
+function U.on_tower(s)
+	local t = U.field(s, "on_tower")
+	if t and U.valid(t) then return t end
+end
+
+-- In a fight: in the attack command, or with a target (scheduled or live).
+function U.fighting(s)
+	if U.field(s, "command") == "WaitAttackTarget" or U.field(s, "attack_target_scheduled") then
+		return true
+	end
+	local t = U.field(s, "attack_target")
+	return U.valid(t) and not U.call(t, "IsDead")
 end
 
 -- Drafted (manually controlled), conscious, living survivors with `toggle` on,

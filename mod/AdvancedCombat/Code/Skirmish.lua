@@ -1,6 +1,7 @@
 -- Advanced Combat / Skirmish: a "Skirmish" toggle in every survivor's Other restrictions.
 --
--- A drafted survivor with it on and a ranged weapon runs while reloading:
+-- A survivor with it on and a ranged weapon, in combat (drafted, or undrafted
+-- and fighting: e.g. Fight back attackers), runs while reloading:
 --   1. Standing, they shoot as usual.
 --   2. While the weapon cools down ("reloading") and an enemy that is after them
 --      (its attack_target) is closer than range * (1 - give), they run: away
@@ -25,7 +26,18 @@
 --     by injuries) hold their ground: they can't outrun the bugs anyway;
 --   * melee survivors (range under 4 m) are left alone;
 --   * a player's order mid-run (anything but our walk) ends our part.
--- Undrafted survivors are left to the game's AI.
+-- Towers (FortificationTower, the game's "elevated shooting platform"):
+--   * a vacant tower within tower_m comes first: they walk up it, the way the
+--     game's Climb order does (CmdGotoPos to its Slab spot), then turn and fire.
+--     Vacant: usable, nobody on it, no other Skirmish survivor heading there,
+--     and the way there isn't cut off by an enemy. A tower they couldn't reach
+--     is skipped for tower_retry_ms;
+--   * on a tower they stay: no runs, no steps back. Drafted, they fire without
+--     COMBAT_FORCE_AGGRESSION, which would let the game walk them down to chase
+--     (Unit:CanMoveInCombat). Undrafted survivors go back to work when the
+--     fight is over, as the game has them do.
+-- Undrafted survivors who aren't fighting (working, fleeing) are left to the
+-- game's AI.
 --
 -- Engine facts (CommonLua/Libs/Camp/Unit.lua, UnitComponents/UnitCombat.lua,
 -- Lua/Human.lua, Data/Resource.lua):
@@ -48,7 +60,7 @@ local U = AC.Util
 
 local SM = AC.Skirmish or {}
 
-SM.Version = "2.3.0"
+SM.Version = "2.4.0"
 SM.RESTRICTION_ID = "sad_skirmish" -- the id older SAD Bridge / Skirmish Mode saves used
 SM.toggle = SM.RESTRICTION_ID
 
@@ -67,6 +79,9 @@ SM.Config = SM.Config or {
 	path_clear_m = 5,         -- a run whose path passes this close to an enemy is cut off
 	crowd_m = 5,              -- any active enemy this close (after them or not) ...
 	back_step_m = 4,          -- ... makes them step back this far while reloading
+	towers = true,            -- climb a vacant tower nearby, and stay on it
+	tower_m = 20,             -- how far away a tower counts as nearby
+	tower_retry_ms = 10000,   -- a tower they couldn't get up is skipped this long (game ms)
 }
 
 -- Allowed ranges for AdvancedCombat.set (give 0.2 made fighters walk more than shoot).
@@ -74,10 +89,11 @@ SM.Limits = {
 	give = { 0.05, 0.6 }, keep = { 50, 100 }, min_range_m = { 0, 100 }, slow_pct = { 0, 100 },
 	min_run_ms = { 0, 10000 }, lead_ms = { 0, 3000 }, heels_m = { 0, 20 }, heels_grace_ms = { 0, 10000 },
 	min_step = { 0, 20000 }, cover_pct = { 50, 100 }, path_clear_m = { 0, 20 },
-	crowd_m = { 0, 20 }, back_step_m = { 1, 15 },
+	crowd_m = { 0, 20 }, back_step_m = { 1, 15 }, tower_m = { 0, 100 }, tower_retry_ms = { 0, 60000 },
 }
 
 local ATTACK_FLAGS = 904 -- COMBAT_FORCE_AGGRESSION | KEEP_TARGET | NO_DISENGAGE | ANY_TARGET
+local TOWER_FLAGS = 648  -- the same without COMBAT_FORCE_AGGRESSION (256): no walking down
 
 ---------------------------------------------------------------- the toggle
 
@@ -85,7 +101,7 @@ function SM.install_restriction()
 	return U.install_restriction({
 		id = SM.RESTRICTION_ID,
 		display_name = U.text(956413115295, "Skirmish"),
-		rollover_text = U.text(288779624563, "When drafted with a ranged weapon, run while reloading: when an enemy that is after you comes too close, run between shots, then turn and fire at the closest enemy."),
+		rollover_text = U.text(288779624563, "In combat with a ranged weapon, climb a vacant tower nearby and hold it. Off a tower, run while reloading: when an enemy that is after you comes too close, run between shots, then turn and fire at the closest enemy."),
 		condition = function(self)
 			local fn = self.IsSkillForbidden
 			return not (type(fn) == "function" and fn(self, "Combat"))
@@ -144,12 +160,12 @@ function SM.reload_left(s)
 	return left > 0 and left or 0
 end
 
--- Drafted, conscious survivors with a ranged weapon: { unit, pos, range }.
--- They can cover a survivor who runs into their firing range.
+-- Conscious survivors in combat (drafted, or fighting) with a ranged weapon:
+-- { unit, pos, range }. They can cover a survivor who runs into their firing range.
 function SM.allies()
 	local out = {}
 	for _, s in ipairs(U.survivors()) do
-		if U.valid(s) and U.call(s, "IsManuallyControlled") and not U.call(s, "IsUnconscious")
+		if U.valid(s) and (U.call(s, "IsManuallyControlled") or U.fighting(s)) and not U.call(s, "IsUnconscious")
 			and not U.call(s, "IsDead") and not U.in_mech(s) then
 			local r, p = U.call(s, "GetAttackRange"), U.pos_of(s)
 			if p and type(r) == "number" and r >= SM.Config.min_range_m * 1000 then
@@ -269,29 +285,114 @@ end
 -- run[s] = { target = the target before the run, ready_at = game time the
 -- weapon became ready while running (or nil) }.
 local weak = U.weak
-SM.state = SM.state or { run = weak(), runs = 0, forced = 0, shots = 0, covered = 0, back_steps = 0 }
-
-local function attack(s, t)
-	return U.call(s, "TryAttackTargetReason", "DirectOrder", t, ATTACK_FLAGS)
+-- run.tower = the tower they are heading up. failed[s][tower] = game time they
+-- couldn't get up it.
+SM.state = SM.state or {}
+SM.state.run = SM.state.run or weak()
+SM.state.failed = SM.state.failed or weak()
+for _, k in ipairs({ "runs", "forced", "shots", "covered", "back_steps", "tower_trips" }) do
+	SM.state[k] = SM.state[k] or 0
 end
 
--- Drafted survivors with the toggle on.
+local function attack(s, t)
+	local drafted = U.call(s, "IsManuallyControlled")
+	local flags = drafted and U.on_tower(s) and TOWER_FLAGS or ATTACK_FLAGS
+	return U.call(s, "TryAttackTargetReason", "DirectOrder", t, flags)
+end
+
+-- Survivors with the toggle on in combat: drafted, or undrafted and fighting
+-- (or on one of our runs, which takes them out of the attack command), not
+-- fleeing. Conscious, alive, not piloting a mech.
 function SM.fighters()
-	return U.drafted_with(SM.toggle)
+	local out = {}
+	for _, s in ipairs(U.survivors()) do
+		if U.valid(s) and U.field(s, SM.toggle) == true and not U.call(s, "IsUnconscious")
+			and not U.call(s, "IsDead") and not U.in_mech(s)
+			and (U.call(s, "IsManuallyControlled")
+				or (not U.field(s, "fleeing") and (U.fighting(s) or SM.state.run[s]))) then
+			out[#out + 1] = s
+		end
+	end
+	return out
+end
+
+---------------------------------------------------------------- towers
+
+-- Towers within r of pos (the game's MapGet), or {}.
+function SM.towers_near(pos, r)
+	local get = U.global("MapGet")
+	if type(get) ~= "function" then return {} end
+	local ok, list = pcall(get, U.point(pos.x, pos.y), r, "FortificationTower")
+	return ok and type(list) == "table" and list or {}
+end
+
+-- Where a survivor stands on the tower: its Slab spot (the game's Climb order
+-- walks there), else its position. { x, y } and the engine point.
+function SM.tower_spot(t)
+	local idx = U.call(t, "GetSpotBeginIndex", "Slab")
+	local p = type(idx) == "number" and idx >= 0 and U.call(t, "GetSpotLocPos", idx) or nil
+	if not U.xy(p) then p = U.call(t, "GetPos") end
+	return U.xy(p), p
+end
+
+-- Can `s` go up tower t: built, usable, nobody else on it or heading there?
+function SM.tower_free(t, s)
+	if not U.valid(t) then return false end
+	if type(t.IsManuallyInteractable) == "function" and not U.call(t, "IsManuallyInteractable", s) then
+		return false
+	end
+	if type(t.IsConstructionFinished) == "function" and not U.call(t, "IsConstructionFinished") then
+		return false
+	end
+	for _, u in ipairs(U.call(t, "GetSupportedUnits") or {}) do
+		if u ~= s then return false end
+	end
+	for _, u in ipairs(U.survivors()) do
+		if u ~= s and U.field(u, "on_tower") == t then return false end
+	end
+	for u, run in pairs(SM.state.run) do
+		if u ~= s and run.tower == t then return false end
+	end
+	return true
+end
+
+-- The closest vacant tower within tower_m that s can reach without passing an
+-- enemy (and hasn't failed to get up lately): the tower and its spot, or nil.
+function SM.pick_tower(s, pos, active)
+	local cfg = SM.Config
+	local failed = SM.state.failed[s]
+	local now = U.game_time()
+	local clear = cfg.path_clear_m * 1000
+	local best, best_spot, best_pt, best_d
+	for _, t in ipairs(SM.towers_near(pos, cfg.tower_m * 1000)) do
+		local when = failed and failed[t]
+		if not (when and now - when < cfg.tower_retry_ms) and SM.tower_free(t, s) then
+			local spot, pt = SM.tower_spot(t)
+			local d = spot and U.dist(pos, spot)
+			if d and d <= cfg.tower_m * 1000 and (not best_d or d < best_d)
+				and not cut_off(pos, spot, active, clear) then
+				best, best_spot, best_pt, best_d = t, spot, pt, d
+			end
+		end
+	end
+	return best, best_pt
 end
 
 ---------------------------------------------------------------- the cycle
 
 -- Ends a run: turn and fire at the closest enemy in range (else the target
--- they had), or just stop where they are.
+-- they had, unless on a tower: chasing it would take them down), or just stop
+-- where they are (drafted; undrafted go back to the game's AI).
 local function stop_run(s, run, pos, active, range, imp)
 	SM.state.run[s] = nil
 	local t = closest_in_range(pos, active, range)
-	if not t and U.valid(run.target) and not U.call(run.target, "IsDead") then t = run.target end
+	if not t and not U.on_tower(s) and U.valid(run.target) and not U.call(run.target, "IsDead") then
+		t = run.target
+	end
 	if t then
 		attack(s, t)
 		SM.state.shots = SM.state.shots + 1
-	else
+	elseif U.call(s, "IsManuallyControlled") then
 		U.call(s, "TrySetCommandImportance", imp, "CmdDraftMode")
 	end
 end
@@ -310,10 +411,26 @@ local function start_run(s, pos, active, range, imp, allies, step)
 	return true
 end
 
--- One pass. Returns how many survivors started (or continued) a run.
+-- Heads up tower t (spot: its Slab spot, an engine point).
+local function start_climb(s, t, spot, imp)
+	local target = U.target_of(s)
+	if not U.call(s, "TrySetCommandImportance", imp, "CmdGotoPos", spot) then return false end
+	local old = SM.state.run[s]
+	SM.state.run[s] = { tower = t, target = old and old.target or (U.valid(target) and target or nil) }
+	SM.state.tower_trips = SM.state.tower_trips + 1
+	return true
+end
+
+-- One pass. Returns how many survivors started (or continued) a run or a climb.
 function SM.tick()
 	local fighters = SM.fighters()
 	local st = SM.state
+	-- Runs of survivors no longer in combat (undrafted and fleeing, toggle off, ...): theirs now.
+	local in_fight = {}
+	for _, s in ipairs(fighters) do in_fight[s] = true end
+	for s in pairs(st.run) do
+		if not in_fight[s] then st.run[s] = nil end
+	end
 	if #fighters == 0 then return 0 end
 	local cfg = SM.Config
 	local imp = U.draft_importance()
@@ -325,65 +442,104 @@ function SM.tick()
 	local allies = cfg.ally_cover and SM.allies() or nil
 	local n = 0
 	for _, s in ipairs(fighters) do
+		local drafted = U.call(s, "IsManuallyControlled") and true or false
 		local range = U.call(s, "GetAttackRange")
 		local cmd = U.field(s, "command")
 		local pos = U.pos_of(s)
 		local run = st.run[s]
-		if run and cmd ~= "CmdGotoPos" and cmd ~= "CmdDraftMode" then
+		local walking = cmd == "CmdGotoPos"
+		-- At the end of our walk: drafted, back in draft mode; undrafted, the game
+		-- has already moved on (Idle, then their work).
+		local arrived = not walking and (not drafted or cmd == "CmdDraftMode")
+		local tower = U.on_tower(s)
+		if run and not walking and not arrived then
 			st.run[s] = nil -- the player (or the game) gave another order: theirs now
 		elseif #active == 0 then
 			-- Fight over: anyone still running stops where they are.
 			if run then
 				st.run[s] = nil
-				if cmd == "CmdGotoPos" then U.call(s, "TrySetCommandImportance", imp, "CmdDraftMode") end
+				if walking and drafted then U.call(s, "TrySetCommandImportance", imp, "CmdDraftMode") end
 			end
 		elseif not (type(range) == "number" and range >= cfg.min_range_m * 1000 and pos) or SM.is_slow(s) then
 			-- Melee, slowed (e.g. a lightning injury) or nowhere: stand and fight.
 			if run then stop_run(s, run, pos or { x = 0, y = 0 }, pos and active or {}, range or 0, imp) end
+		elseif run and run.tower then
+			-- Climbing: on top (or stopped short), turn and fire; someone else got
+			-- there first, fight from here.
+			if tower == run.tower or arrived then
+				if tower ~= run.tower then
+					st.failed[s] = st.failed[s] or {}
+					st.failed[s][run.tower] = now
+				end
+				stop_run(s, run, pos, active, range, imp)
+			elseif not SM.tower_free(run.tower, s) then
+				stop_run(s, run, pos, active, range, imp)
+			else
+				n = n + 1
+			end
+		elseif tower then
+			-- On a tower: hold it. No runs, no steps back.
+			if run then stop_run(s, run, pos, active, range, imp) end
 		else
-			local left = SM.reload_left(s)
-			local _, pd = nearest_pursuer(s, pos, active)
-			local close = range * (100 - (cfg.give * 100) // 1) // 100
-			local danger = pd and pd < close
-			if run and run.step and danger then run.step = nil end -- the bug turned on them: a real run now
-			if run and run.step then
-				-- Back-off step: done on arrival or once the weapon is ready.
-				if left <= cfg.lead_ms or cmd == "CmdDraftMode" then
-					stop_run(s, run, pos, active, range, imp)
-				else
-					n = n + 1
-				end
-			elseif run then
-				local ready = left <= cfg.lead_ms
-				if ready and not run.ready_at then run.ready_at = now end
-				local heels = pd and pd < cfg.heels_m * 1000
-				local grace_over = run.ready_at and now - run.ready_at >= cfg.heels_grace_ms
-				if not danger or (ready and (not heels or grace_over)) then
-					if ready and heels then st.forced = st.forced + 1 end
-					stop_run(s, run, pos, active, range, imp)
-				elseif cmd == "CmdDraftMode" then
-					-- End of the run, still reloading and chased: run on.
-					if start_run(s, pos, active, range, imp, allies) then n = n + 1 else stop_run(s, run, pos, active, range, imp) end
-				else
-					n = n + 1 -- still running
-				end
-			elseif cmd ~= "CmdGotoPos" and danger and left >= cfg.min_run_ms then
-				-- Just fired (reloading) with a pursuer too close: run.
-				if start_run(s, pos, active, range, imp, allies) then
-					st.runs = st.runs + 1
-					n = n + 1
-				end
-			elseif cmd ~= "CmdGotoPos" and left >= cfg.min_run_ms
-				and nearest_active(pos, active) < cfg.crowd_m * 1000 then
-				-- Reloading with any bug too close (after them or not): a few steps back.
-				if start_run(s, pos, active, range, imp, allies, cfg.back_step_m * 1000) then
-					st.back_steps = st.back_steps + 1
-					n = n + 1
-				end
+			local t, spot
+			if cfg.towers then t, spot = SM.pick_tower(s, pos, active) end
+			if t and start_climb(s, t, spot, imp) then
+				n = n + 1
+			else
+				n = n + SM.kite(s, run, pos, active, range, imp, allies, arrived, walking, now)
 			end
 		end
 	end
 	return n
+end
+
+-- Running while reloading (off a tower). Returns 1 if they started or
+-- continued a run, else 0.
+function SM.kite(s, run, pos, active, range, imp, allies, arrived, walking, now)
+	local cfg, st = SM.Config, SM.state
+	local left = SM.reload_left(s)
+	local _, pd = nearest_pursuer(s, pos, active)
+	local close = range * (100 - (cfg.give * 100) // 1) // 100
+	local danger = pd and pd < close
+	if run and run.step and danger then run.step = nil end -- the bug turned on them: a real run now
+	if run and run.step then
+		-- Back-off step: done on arrival or once the weapon is ready.
+		if left <= cfg.lead_ms or arrived then
+			stop_run(s, run, pos, active, range, imp)
+			return 0
+		end
+		return 1
+	elseif run then
+		local ready = left <= cfg.lead_ms
+		if ready and not run.ready_at then run.ready_at = now end
+		local heels = pd and pd < cfg.heels_m * 1000
+		local grace_over = run.ready_at and now - run.ready_at >= cfg.heels_grace_ms
+		if not danger or (ready and (not heels or grace_over)) then
+			if ready and heels then st.forced = st.forced + 1 end
+			stop_run(s, run, pos, active, range, imp)
+			return 0
+		elseif arrived then
+			-- End of the run, still reloading and chased: run on.
+			if start_run(s, pos, active, range, imp, allies) then return 1 end
+			stop_run(s, run, pos, active, range, imp)
+			return 0
+		end
+		return 1 -- still running
+	elseif not walking and danger and left >= cfg.min_run_ms then
+		-- Just fired (reloading) with a pursuer too close: run.
+		if start_run(s, pos, active, range, imp, allies) then
+			st.runs = st.runs + 1
+			return 1
+		end
+	elseif not walking and left >= cfg.min_run_ms
+		and nearest_active(pos, active) < cfg.crowd_m * 1000 then
+		-- Reloading with any bug too close (after them or not): a few steps back.
+		if start_run(s, pos, active, range, imp, allies, cfg.back_step_m * 1000) then
+			st.back_steps = st.back_steps + 1
+			return 1
+		end
+	end
+	return 0
 end
 
 ---------------------------------------------------------------- registration
@@ -395,7 +551,7 @@ end
 
 function SM.stats()
 	return { steps_back = SM.state.runs, pinned = SM.state.forced, shots = SM.state.shots,
-		covered_runs = SM.state.covered, back_steps = SM.state.back_steps }
+		covered_runs = SM.state.covered, back_steps = SM.state.back_steps, tower_trips = SM.state.tower_trips }
 end
 
 -- Tick only while some survivor has the toggle on.

@@ -11,6 +11,7 @@
 --     fight (the SAD Bridge's hold learnt this: 47 orders in 20 s);
 --   * at most one order per survivor every retry_ms (game time);
 --   * a survivor Skirmish has running is left alone;
+--   * on a tower they only hunt within their weapon range, so they stay up;
 --   * undrafted survivors are left to the game's AI.
 --
 -- Runs in the Advanced Combat loop (Code/AdvancedCombat.lua, loaded first).
@@ -32,8 +33,10 @@ HT.Config = HT.Config or {
 HT.Limits = { range_factor = { 1, 5 }, min_radius_m = { 0, 200 }, retry_ms = { 250, 30000 } }
 
 -- A survivor's hunt radius (mm): weapon range * range_factor, at least min_radius_m.
+-- On a tower only their weapon range: a target further out would walk them down.
 function HT.radius(s)
 	local range = U.call(s, "GetAttackRange")
+	if U.on_tower(s) then return type(range) == "number" and range // 1 or 0 end
 	local r = type(range) == "number" and range * HT.Config.range_factor // 1 or 0
 	local floor = HT.Config.min_radius_m * 1000
 	return r > floor and r or floor

@@ -89,3 +89,12 @@ def test_radius_scales_with_weapon_range(ht):
     ex("Hunter.range = 50000; Hunter.ac_hunt_threats = true; Hunter.drafted = true; Hunter.command = 'CmdDraftMode';"
        "Grazer.dead = true; Runner.dead = true")
     assert HT.tick() == 1 and orders(rt) == [22]
+
+
+def test_on_a_tower_hunts_only_within_weapon_range(ht):
+    rt, HT = ht
+    g = rt.globals()
+    rt.execute("Hunter.on_tower = HandleToObject[3]")  # any valid object
+    assert HT.radius(g.Hunter) == 25000
+    rt.execute("Hunter.on_tower = false")
+    assert HT.radius(g.Hunter) == 50000

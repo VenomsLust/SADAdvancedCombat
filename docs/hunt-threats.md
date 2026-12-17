@@ -14,6 +14,7 @@ blaster 20 m: 40 m; railgun 50 m: 100 m), and at least 20 m for melee fighters.
 - At most one order per survivor every 2 s of game time.
 - A survivor that Skirmish has running is left alone; when the run ends with no enemy in
   range, Hunt Threats sends them after the next one.
+- On a tower, the hunt radius is their weapon range, so they don't climb down to chase.
 - Undrafted survivors are left to the game's AI.
 
 Toggle id: `ac_hunt_threats`. Tuning in `AdvancedCombat.HuntThreats.Config`: `range_factor`

@@ -22,8 +22,10 @@ Archer.IsManuallyControlled = function(self) return self.drafted end
 Archer.GetAttackRange = function(self) return 25000 end
 Archer.IsSkillForbidden = function(self, k) return false end
 Attacks = {}
-Archer.TryAttackTargetReason = function(self, r, t)
-  Attacks[#Attacks + 1] = t.handle; self.attack_target = t; self.command = "WaitAttackTarget"; return true
+Flags = {}
+Archer.TryAttackTargetReason = function(self, r, t, flags)
+  Attacks[#Attacks + 1] = t.handle; Flags[#Flags + 1] = flags
+  self.attack_target = t; self.command = "WaitAttackTarget"; return true
 end
 Moves = {}
 Archer.TrySetCommandImportance = function(self, imp, cmd, p)
@@ -70,8 +72,9 @@ def test_runs_only_while_reloading_with_a_pursuer_too_close(sm):
     g, ex = rt.globals(), rt.execute
     reload(rt, 3000)
     assert SM.tick() == 0  # toggle off
-    ex("Archer.sad_skirmish = true")
-    assert SM.tick() == 0  # not drafted: the game's AI decides
+    ex("Archer.sad_skirmish = true; Archer.attack_target = false; Bug.attack_target = Archer")
+    assert SM.tick() == 0  # not drafted and not fighting (working): the game's AI decides
+    ex("Archer.attack_target = Far; Bug.attack_target = nil")
     ex("Archer.drafted = true; Archer.command = 'WaitAttackTarget'; Bug.attack_target = HandleToObject[2]")
     assert SM.tick() == 0  # the bug is after someone else
     ex("Bug.command = 'Idle'; Bug.attack_target = Archer")
@@ -335,3 +338,163 @@ def test_a_survivor_piloting_a_mech_is_left_alone(sm):
     assert len(SM.allies()) == 0  # not ally cover either: the pilot's own range doesn't count
     ex("Archer.operated_mech = false; Archer.command = 'WaitAttackTarget'")
     assert SM.tick() == 1  # out of the mech: Skirmish again
+
+
+# ---------------------------------------------------------------- undrafted, in combat
+
+# Undrafted with Skirmish on, fighting (e.g. Fight back attackers); Bug is after her.
+UNDRAFTED = ("Archer.sad_skirmish = true; Archer.drafted = false; Archer.command = 'WaitAttackTarget';"
+             "Bug.attack_target = Archer")
+
+
+def test_undrafted_survivors_skirmish_while_fighting(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(UNDRAFTED)
+    reload(rt, 3000)
+    assert SM.tick() == 1 and len(g.Moves) == 1 and SM.is_stepping(g.Archer)
+    # The walk ends: the game puts her back to Idle (then work). Still chased and
+    # reloading: run on.
+    ex("Clock = 11000; Archer.command = 'Idle'; Archer.at = { -12000, 0 }; Bug.at = { -6000, 0 }")
+    assert SM.tick() == 1 and len(g.Moves) == 2
+    # Reloaded at the end of the next run: turn and fire.
+    ex("Clock = 12700; Archer.command = 'CmdActivity'; Archer.at = { -20000, 0 }; Bug.at = { -10000, 0 }")
+    SM.tick()
+    assert list(g.Attacks.values()) == [20] and not SM.is_stepping(g.Archer)
+
+
+def test_undrafted_survivors_not_in_a_fight_are_left_alone(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(UNDRAFTED + "; Archer.command = 'CmdActivity'; Archer.attack_target = false")
+    reload(rt, 3000)
+    assert SM.tick() == 0  # working, no target
+    ex("Archer.command = 'WaitAttackTarget'; Archer.attack_target = Far; Archer.fleeing = true")
+    assert SM.tick() == 0  # fleeing
+    ex("Archer.fleeing = false")
+    assert SM.tick() == 1
+    ex("Archer.fleeing = true")
+    SM.tick()  # started fleeing mid-run: the game's now
+    assert not SM.is_stepping(g.Archer)
+
+
+def test_fight_over_undrafted_are_not_put_in_draft_mode(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(UNDRAFTED)
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    ex("Bug.dead = true; Far.dead = true")
+    SM.tick()
+    assert g.Archer.command == "CmdGotoPos" and not SM.is_stepping(g.Archer)
+
+
+# ---------------------------------------------------------------- towers
+
+TOWER = """
+g_Classes.FortificationTower = {}
+local function tower(handle, x, y)
+  local t = make("FortificationTower", handle, { at = { x, y }, on = {} })
+  t.GetPos = function(self) return point(self.at[1], self.at[2], 0) end
+  t.GetSpotBeginIndex = function(self, name) return name == "Slab" and 3 or -1 end
+  t.GetSpotLocPos = function(self, idx) return point(self.at[1] + 100, self.at[2], 3000) end
+  t.IsManuallyInteractable = function(self, h) return not self.broken and "Climb" end
+  t.GetSupportedUnits = function(self) return self.on end
+  return t
+end
+Tower = tower(30, -10000, 5000)
+Towers = { Tower }
+function MapGet(pt, r, cls) return Towers end
+"""
+
+
+def test_climbs_a_vacant_tower_nearby(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + TOWER + "; Bug.attack_target = nil")
+    reload(rt, 0)  # weapon ready, nobody close: off to the tower all the same
+    assert SM.tick() == 1 and len(g.Moves) == 1
+    assert (g.Moves[1].x, g.Moves[1].y) == (-9900, 5000)  # its Slab spot
+    assert SM.stats().tower_trips == 1 and SM.is_stepping(g.Archer)
+    ex("Clock = 11000; Archer.at = { -5000, 2000 }")
+    assert SM.tick() == 1 and len(g.Attacks) == 0  # on the way
+    ex("Clock = 13000; Archer.at = { -9900, 5000 }; Archer.on_tower = Tower; Archer.command = 'CmdDraftMode'")
+    SM.tick()  # on top: turn and fire, without force aggression (stays up)
+    assert list(g.Attacks.values()) == [20] and list(g.Flags.values()) == [648]
+    assert not SM.is_stepping(g.Archer)
+
+
+def test_holds_the_tower(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + TOWER + "; Archer.on_tower = Tower; Bug.at = { 3000, 0 }")
+    reload(rt, 3000)
+    assert SM.tick() == 0 and len(g.Moves) == 0  # chased, crowded, reloading: stays put
+
+
+def test_occupied_far_or_broken_towers_are_not_climbed(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + TOWER + "; Tower.on = { HandleToObject[2] }")
+    reload(rt, 3000)
+    assert SM.tick() == 1 and SM.stats().tower_trips == 0  # someone's on it: runs as before
+    ex("Tower.on = {}; Tower.at = { -30000, 0 }")
+    assert SM.pick_tower(g.Archer, rt.eval("{ x = 0, y = 0 }"), rt.eval("{}"))[0] is None
+    ex("Tower.at = { -10000, 5000 }")
+    assert SM.pick_tower(g.Archer, rt.eval("{ x = 0, y = 0 }"), rt.eval("{}"))[0].handle == 30
+    ex("Tower.broken = true")
+    assert SM.pick_tower(g.Archer, rt.eval("{ x = 0, y = 0 }"), rt.eval("{}"))[0] is None
+
+
+def test_a_tower_another_survivor_is_heading_for_is_taken(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(TOWER)
+    assert SM.tower_free(g.Tower, g.Archer)
+    SM.state.run[g.HandleToObject[2]] = rt.eval("{ tower = Tower }")
+    assert not SM.tower_free(g.Tower, g.Archer)
+    SM.state.run[g.HandleToObject[2]] = None
+    ex("HandleToObject[2].on_tower = Tower")
+    assert not SM.tower_free(g.Tower, g.Archer)
+
+
+def test_a_tower_past_the_bugs_is_not_climbed(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + TOWER + "; Tower.at = { 15000, 0 }")  # behind Bug (8 m out)
+    reload(rt, 3000)
+    assert SM.tick() == 1 and SM.stats().tower_trips == 0
+
+
+def test_a_tower_they_could_not_get_up_is_skipped_for_a_while(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + TOWER + "; Bug.attack_target = nil")
+    reload(rt, 0)
+    assert SM.tick() == 1
+    ex("Archer.command = 'CmdDraftMode'; Archer.at = { -3000, 1000 }")  # stopped short
+    SM.tick()
+    assert list(g.Attacks.values()) == [20]
+    assert SM.tick() == 0 and SM.stats().tower_trips == 1  # not again ...
+    ex("Clock = 21000")
+    assert SM.tick() == 1 and SM.stats().tower_trips == 2  # ... until tower_retry_ms
+
+
+def test_towers_setting_off(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    SM.Config.towers = False
+    ex(FIGHTING + TOWER + "; Bug.attack_target = nil")
+    reload(rt, 0)
+    assert SM.tick() == 0
+
+
+def test_undrafted_fighters_climb_too(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(UNDRAFTED + TOWER)
+    reload(rt, 3000)
+    assert SM.tick() == 1 and SM.stats().tower_trips == 1
+    ex("Archer.on_tower = Tower; Archer.command = 'Idle'; Archer.at = { -9900, 5000 }")
+    SM.tick()
+    assert list(g.Flags.values()) == [904]  # undrafted: the game moves them in combat either way

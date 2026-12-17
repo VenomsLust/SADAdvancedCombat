@@ -78,14 +78,7 @@ local function helper(s)
 		and not U.field(s, "fleeing") and not U.call(s, "IsDead")
 end
 
--- Already fighting: in the attack command, or with a target (scheduled or live).
-local function fighting(s)
-	if U.field(s, "command") == "WaitAttackTarget" or U.field(s, "attack_target_scheduled") then
-		return true
-	end
-	local t = U.field(s, "attack_target")
-	return U.valid(t) and not U.call(t, "IsDead")
-end
+local fighting = U.fighting
 
 -- Sends s after enemy with the game's response, if the game agrees. Returns true if sent.
 function HF.respond(s, enemy)

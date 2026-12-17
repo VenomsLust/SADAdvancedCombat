@@ -3,7 +3,21 @@
 An Advanced Combat feature that adds a **Skirmish** toggle to every
 survivor's *Other restrictions* (character panel, below *Fight back attackers*).
 
-A **drafted** survivor with Skirmish on and a ranged weapon **runs while reloading**:
+Skirmish applies whenever a survivor with it on and a ranged weapon is **in combat**:
+drafted, or undrafted and fighting (for example with *Fight back attackers*). Undrafted
+survivors who are working or fleeing are left to the game.
+
+**Towers.** If there is a **vacant tower** within 20 m, they go up it first (the same way
+the game's *Climb* order does), then turn and fire at the closest enemy in range. Vacant
+means built and usable, nobody on it, and no other Skirmish survivor already heading
+there. A tower whose way there passes within 5 m of an enemy is skipped, and so is one
+they couldn't get up, for 10 s. Once **on a tower they stay**: no runs, no steps back.
+Drafted survivors on a tower fire without forcing aggression, so the game doesn't walk
+them down to chase a target; Hunt Threats only sends them after threats within their
+weapon range. Undrafted survivors go back to work when the fight is over, as the game
+has them do.
+
+Off a tower, they **run while reloading**:
 
 1. Standing, they shoot as usual.
 2. While their weapon cools down between shots and an enemy that is **after them** is
@@ -22,7 +36,7 @@ and fire at the closest enemy. If that enemy turns on them mid-step, the step be
 normal run.
 
 **Running towards cover.** When they run, they prefer to end up inside an **ally's firing
-range** (another drafted survivor with a ranged weapon, within 90% of that ally's range).
+range** (another survivor in combat with a ranged weapon, within 90% of that ally's range).
 They take the straightest way out that gets them there, turning up to 90 degrees off
 straight away from the enemies, and never a way that passes within 5 m of an enemy. If
 no such way exists (for example the allies are on the enemies' side: they're cut off),
@@ -37,8 +51,7 @@ Details:
 - **Slowed** survivors hold their ground: under **50% of their normal speed**, where normal
   is their base speed with their traits (e.g. Hardworking +25%). Temporary effects such as
   injuries count as slowing them; the night-time "It's dark" -20% alone doesn't.
-- Melee survivors are left alone; undrafted survivors are left to the game's AI; an
-  order you give mid-run takes over.
+- Melee survivors are left alone; an order you give mid-run takes over.
 
 The toggle's id is `sad_skirmish`, the one the SAD Bridge and the old Skirmish Mode mod used,
 so the setting carries over in existing saves. Don't enable the old Skirmish Mode mod
@@ -46,4 +59,5 @@ alongside Advanced Combat: both would move the same survivors.
 
 Tuning lives in `AdvancedCombat.Skirmish.Config` (`mod/AdvancedCombat/Code/Skirmish.lua`):
 `give`, `keep`, `min_range_m`, `slow_pct`, `min_run_ms`, `lead_ms`, `heels_m`,
-`heels_grace_ms`, `min_step`, `ally_cover` (on/off), `cover_pct`, `path_clear_m`, `crowd_m`, `back_step_m`. The SAD Bridge's `advanced_combat action=set` changes them live.
+`heels_grace_ms`, `min_step`, `ally_cover` (on/off), `cover_pct`, `path_clear_m`, `crowd_m`, `back_step_m`,
+`towers` (on/off), `tower_m`, `tower_retry_ms`. The SAD Bridge's `advanced_combat action=set` changes them live.
