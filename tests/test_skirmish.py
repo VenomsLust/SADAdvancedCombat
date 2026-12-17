@@ -408,20 +408,51 @@ function MapGet(pt, r, cls) return Towers end
 """
 
 
-def test_climbs_a_vacant_tower_nearby(sm):
+def test_runs_up_a_vacant_tower_nearby(sm):
     rt, SM = sm
     g, ex = rt.globals(), rt.execute
-    ex(FIGHTING + TOWER + "; Bug.attack_target = nil")
-    reload(rt, 0)  # weapon ready, nobody close: off to the tower all the same
+    ex(FIGHTING + TOWER)
+    reload(rt, 0)
+    assert SM.tick() == 0 and len(g.Moves) == 0  # drafted, nothing to run from: stays put
+    reload(rt, 3000)  # fired, Bug (8 m) after her: the run heads up the tower
     assert SM.tick() == 1 and len(g.Moves) == 1
     assert (g.Moves[1].x, g.Moves[1].y) == (-9900, 5000)  # its Slab spot
     assert SM.stats().tower_trips == 1 and SM.is_stepping(g.Archer)
-    ex("Clock = 11000; Archer.at = { -5000, 2000 }")
-    assert SM.tick() == 1 and len(g.Attacks) == 0  # on the way
+    ex("Clock = 11000; Archer.at = { -5000, 2000 }; Bug.at = { 2000, 0 }")
+    assert SM.tick() == 1 and len(g.Attacks) == 0  # on the way, still reloading
     ex("Clock = 13000; Archer.at = { -9900, 5000 }; Archer.on_tower = Tower; Archer.command = 'CmdDraftMode'")
-    SM.tick()  # on top: turn and fire, without force aggression (stays up)
-    assert list(g.Attacks.values()) == [20] and list(g.Flags.values()) == [648]
-    assert not SM.is_stepping(g.Archer)
+    SM.tick()  # on top: turn and fire
+    assert list(g.Attacks.values()) == [20] and not SM.is_stepping(g.Archer)
+
+
+def test_the_usual_rules_end_a_run_to_a_tower_but_not_near_the_top(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + TOWER)
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    ex("Clock = 12700; Archer.at = { -8000, 4000 }")  # ready, 2 m from the top: finish the climb
+    assert SM.tick() == 1 and len(g.Attacks) == 0
+    ex("Archer.at = { -5000, 2000 }")  # ready, halfway: turn and fire as on any run
+    SM.tick()
+    assert list(g.Attacks.values()) == [20] and not SM.is_stepping(g.Archer)
+
+
+def test_steps_back_towards_a_tower(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(CROWDED + TOWER)
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    m = g.Moves[1]
+    d = (9900 ** 2 + 5000 ** 2) ** 0.5
+    assert abs(m.x + 9900 * 4000 / d) <= 2 and abs(m.y - 5000 * 4000 / d) <= 2  # 4 m its way
+    assert SM.stats().tower_trips == 0  # not up it yet
+    ex("Tower.at = { -3000, 1000 }")  # a tower within a step: up it
+    SM.state.run[g.Archer] = None
+    ex("Archer.command = 'WaitAttackTarget'")
+    assert SM.tick() == 1 and (g.Moves[2].x, g.Moves[2].y) == (-2900, 1000)
+    assert SM.stats().tower_trips == 1
 
 
 def test_holds_the_tower(sm):
@@ -469,14 +500,16 @@ def test_a_tower_past_the_bugs_is_not_climbed(sm):
 def test_a_tower_they_could_not_get_up_is_skipped_for_a_while(sm):
     rt, SM = sm
     g, ex = rt.globals(), rt.execute
-    ex(FIGHTING + TOWER + "; Bug.attack_target = nil")
-    reload(rt, 0)
-    assert SM.tick() == 1
+    ex(FIGHTING + TOWER)
+    reload(rt, 3000)
+    assert SM.tick() == 1 and SM.stats().tower_trips == 1
     ex("Archer.command = 'CmdDraftMode'; Archer.at = { -3000, 1000 }")  # stopped short
     SM.tick()
     assert list(g.Attacks.values()) == [20]
-    assert SM.tick() == 0 and SM.stats().tower_trips == 1  # not again ...
-    ex("Clock = 21000")
+    assert SM.tick() == 1 and SM.stats().tower_trips == 1  # an ordinary run, not up it again ...
+    ex("Clock = 21000; Archer.command = 'WaitAttackTarget'")
+    SM.state.run[g.Archer] = None
+    reload(rt, 3000)
     assert SM.tick() == 1 and SM.stats().tower_trips == 2  # ... until tower_retry_ms
 
 
@@ -484,9 +517,9 @@ def test_towers_setting_off(sm):
     rt, SM = sm
     g, ex = rt.globals(), rt.execute
     SM.Config.towers = False
-    ex(FIGHTING + TOWER + "; Bug.attack_target = nil")
-    reload(rt, 0)
-    assert SM.tick() == 0
+    ex(FIGHTING + TOWER)
+    reload(rt, 3000)
+    assert SM.tick() == 1 and g.Moves[1].y == 0 and SM.stats().tower_trips == 0
 
 
 def test_undrafted_fighters_climb_too(sm):
@@ -497,4 +530,47 @@ def test_undrafted_fighters_climb_too(sm):
     assert SM.tick() == 1 and SM.stats().tower_trips == 1
     ex("Archer.on_tower = Tower; Archer.command = 'Idle'; Archer.at = { -9900, 5000 }")
     SM.tick()
-    assert list(g.Flags.values()) == [904]  # undrafted: the game moves them in combat either way
+    assert list(g.Attacks.values()) == [20]
+
+
+# The game's own combat would walk them off the tower (move away, around, knife).
+MOVES = """
+g_Classes.Human.CanMoveInCombat = function(self) return not self.drafted or self.forced end
+Resources.Bow = { AttackType = "ranged" }
+g_Classes.Human.GetAttackWeapons = function(self) return "Bow", "Knife" end
+Archer.GetAttackWeapons = nil
+"""
+
+
+def test_the_game_does_not_move_them_off_their_tower(mod):
+    rt, AC = mod(SCENE + MOVES)
+    SM = AC.Skirmish
+    g, ex = rt.globals(), rt.execute
+    ex(TOWER)
+    can_move = rt.eval("function(u) return u:CanMoveInCombat() end")
+    ex("Archer.drafted = false")
+    assert can_move(g.Archer)  # toggle off: the game's answer
+    ex("Archer.sad_skirmish = true")
+    assert can_move(g.Archer)  # not on a tower
+    ex("Archer.on_tower = Tower")
+    assert not can_move(g.Archer)
+    ex("Archer.drafted = true; Archer.forced = true")
+    assert not can_move(g.Archer)  # force aggression doesn't take them down either
+    SM.Config.towers = False
+    assert can_move(g.Archer)
+    SM.Config.towers = True
+    # Wrapped once, however often install runs.
+    first = g.g_Classes.Human.CanMoveInCombat
+    assert SM.install() and SM.install()
+    assert rt.eval("rawequal")(g.g_Classes.Human.CanMoveInCombat, first)
+
+
+def test_no_knife_on_a_tower(mod):
+    rt, AC = mod(SCENE + MOVES)
+    g, ex = rt.globals(), rt.execute
+    ex(TOWER)
+    weapons = lambda: list(rt.eval("{ Archer:GetAttackWeapons() }").values())
+    ex("Archer.sad_skirmish = true")
+    assert weapons() == ["Bow", "Knife"]
+    ex("Archer.on_tower = Tower")
+    assert weapons() == ["Bow"]

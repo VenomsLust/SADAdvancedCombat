@@ -6,7 +6,7 @@
 
 | Feature | What it does |
 |---|---|
-| [Skirmish](docs/skirmish.md) | A per-survivor *Skirmish* toggle: ranged fighters in combat (drafted or not) climb a vacant tower nearby and hold it; off a tower they run while reloading, then turn and fire at the closest enemy. |
+| [Skirmish](docs/skirmish.md) | A per-survivor *Skirmish* toggle: ranged fighters in combat (drafted or not) run while reloading, then turn and fire at the closest enemy; with a vacant tower nearby they run up it and hold it. |
 | [Hunt Threats](docs/hunt-threats.md) | A per-survivor *Hunt Threats* toggle: drafted survivors left idle with no target attack the closest threat within twice their weapon range. |
 | [Ranged Weapons Only](docs/ranged-only.md) | A per-survivor *Ranged Weapons Only* toggle: survivors with a ranged weapon never switch to melee. |
 | [Help fight back attackers](docs/help-fight-back.md) | Extends the game's *Fight back attackers* (no toggle of its own): undrafted survivors join a fight near them before the enemy bites, and keep fighting while threats are in range. |

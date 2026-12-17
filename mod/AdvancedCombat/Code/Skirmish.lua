@@ -27,15 +27,25 @@
 --   * melee survivors (range under 4 m) are left alone;
 --   * a player's order mid-run (anything but our walk) ends our part.
 -- Towers (FortificationTower, the game's "elevated shooting platform"):
---   * a vacant tower within tower_m comes first: they walk up it, the way the
---     game's Climb order does (CmdGotoPos to its Slab spot), then turn and fire.
---     Vacant: usable, nobody on it, no other Skirmish survivor heading there,
---     and the way there isn't cut off by an enemy. A tower they couldn't reach
---     is skipped for tower_retry_ms;
---   * on a tower they stay: no runs, no steps back. Drafted, they fire without
---     COMBAT_FORCE_AGGRESSION, which would let the game walk them down to chase
---     (Unit:CanMoveInCombat). Undrafted survivors go back to work when the
---     fight is over, as the game has them do.
+--   * with a vacant tower within tower_m, their runs and steps back head for
+--     it instead of straight away: a run goes all the way, to its Slab spot,
+--     which climbs it (the game's Climb order walks there too); a step goes
+--     back_step_m towards it, or up if it's that close. The usual rules still
+--     end a run (weapon ready, no pursuer near), except in the last
+--     tower_finish_m. On top they turn and fire. No danger, no run: they don't
+--     go up a tower just for being drafted. Vacant: usable, nobody on it, no
+--     other Skirmish survivor heading up, and the way there isn't cut off by an
+--     enemy. A tower they couldn't get up is skipped for tower_retry_ms;
+--   * on a tower they stay until you order them off or undraft them: no runs,
+--     no steps back, and the game doesn't move
+--     them in combat either. AttackTargetStep moves a fighter whenever
+--     CanMoveInCombat() (undrafted always; drafted with COMBAT_FORCE_AGGRESSION):
+--     away from an enemy too close (COMBAT_MOVE_AWAY), around for a line of
+--     fire, or to the knife's reach, all of which take them down. So
+--     Human.CanMoveInCombat is wrapped to say no for them, and Ranged Weapons
+--     Only's filter keeps the knife out of their weapon choice. With no line of
+--     fire they hold rather than climb down. Undrafted survivors go back to
+--     work when the fight is over, as the game has them do.
 -- Undrafted survivors who aren't fighting (working, fleeing) are left to the
 -- game's AI.
 --
@@ -79,8 +89,9 @@ SM.Config = SM.Config or {
 	path_clear_m = 5,         -- a run whose path passes this close to an enemy is cut off
 	crowd_m = 5,              -- any active enemy this close (after them or not) ...
 	back_step_m = 4,          -- ... makes them step back this far while reloading
-	towers = true,            -- climb a vacant tower nearby, and stay on it
+	towers = true,            -- run towards a vacant tower nearby, climb it, and stay on it
 	tower_m = 20,             -- how far away a tower counts as nearby
+	tower_finish_m = 3,       -- this close to the top, a run towards it isn't cut short
 	tower_retry_ms = 10000,   -- a tower they couldn't get up is skipped this long (game ms)
 }
 
@@ -89,11 +100,10 @@ SM.Limits = {
 	give = { 0.05, 0.6 }, keep = { 50, 100 }, min_range_m = { 0, 100 }, slow_pct = { 0, 100 },
 	min_run_ms = { 0, 10000 }, lead_ms = { 0, 3000 }, heels_m = { 0, 20 }, heels_grace_ms = { 0, 10000 },
 	min_step = { 0, 20000 }, cover_pct = { 50, 100 }, path_clear_m = { 0, 20 },
-	crowd_m = { 0, 20 }, back_step_m = { 1, 15 }, tower_m = { 0, 100 }, tower_retry_ms = { 0, 60000 },
+	crowd_m = { 0, 20 }, back_step_m = { 1, 15 }, tower_m = { 0, 100 }, tower_finish_m = { 0, 20 }, tower_retry_ms = { 0, 60000 },
 }
 
 local ATTACK_FLAGS = 904 -- COMBAT_FORCE_AGGRESSION | KEEP_TARGET | NO_DISENGAGE | ANY_TARGET
-local TOWER_FLAGS = 648  -- the same without COMBAT_FORCE_AGGRESSION (256): no walking down
 
 ---------------------------------------------------------------- the toggle
 
@@ -101,7 +111,7 @@ function SM.install_restriction()
 	return U.install_restriction({
 		id = SM.RESTRICTION_ID,
 		display_name = U.text(956413115295, "Skirmish"),
-		rollover_text = U.text(288779624563, "In combat with a ranged weapon, climb a vacant tower nearby and hold it. Off a tower, run while reloading: when an enemy that is after you comes too close, run between shots, then turn and fire at the closest enemy."),
+		rollover_text = U.text(288779624563, "In combat with a ranged weapon, run while reloading: when an enemy that is after you comes too close, run between shots, then turn and fire at the closest enemy. With a vacant tower nearby, run towards it, climb it and hold it."),
 		condition = function(self)
 			local fn = self.IsSkillForbidden
 			return not (type(fn) == "function" and fn(self, "Combat"))
@@ -295,9 +305,7 @@ for _, k in ipairs({ "runs", "forced", "shots", "covered", "back_steps", "tower_
 end
 
 local function attack(s, t)
-	local drafted = U.call(s, "IsManuallyControlled")
-	local flags = drafted and U.on_tower(s) and TOWER_FLAGS or ATTACK_FLAGS
-	return U.call(s, "TryAttackTargetReason", "DirectOrder", t, flags)
+	return U.call(s, "TryAttackTargetReason", "DirectOrder", t, ATTACK_FLAGS)
 end
 
 -- Survivors with the toggle on in combat: drafted, or undrafted and fighting
@@ -357,7 +365,8 @@ function SM.tower_free(t, s)
 end
 
 -- The closest vacant tower within tower_m that s can reach without passing an
--- enemy (and hasn't failed to get up lately): the tower and its spot, or nil.
+-- enemy (and hasn't failed to get up lately): the tower, its spot (engine
+-- point and { x, y }) and how far that is; or nil.
 function SM.pick_tower(s, pos, active)
 	local cfg = SM.Config
 	local failed = SM.state.failed[s]
@@ -375,7 +384,7 @@ function SM.pick_tower(s, pos, active)
 			end
 		end
 	end
-	return best, best_pt
+	return best, best_pt, best_spot, best_d
 end
 
 ---------------------------------------------------------------- the cycle
@@ -398,26 +407,32 @@ local function stop_run(s, run, pos, active, range, imp)
 end
 
 -- Starts (or continues) a run; with `step` (mm) a short back-off step instead.
+-- With a vacant tower nearby the run heads for it: a run all the way up, a
+-- step `step` towards it (or up, if it's that close).
 local function start_run(s, pos, active, range, imp, allies, step)
-	local to, cover = SM.kite_point(pos, active, range, range * SM.Config.keep // 100, s, allies, step)
-	if not to then return false end
+	local tower, to_pt, cover
+	local t, pt, spot, d
+	if SM.Config.towers then t, pt, spot, d = SM.pick_tower(s, pos, active) end
+	if t and (not step or d <= step) then
+		tower, to_pt = t, pt
+	elseif t then
+		local q = { x = pos.x + (spot.x - pos.x) * step // d, y = pos.y + (spot.y - pos.y) * step // d }
+		to_pt = U.walkable(q.x, q.y)
+	else
+		local to
+		to, cover = SM.kite_point(pos, active, range, range * SM.Config.keep // 100, s, allies, step)
+		if not to then return false end
+		to_pt = U.walkable(to.x, to.y)
+	end
 	local target = U.target_of(s)
-	if not U.call(s, "TrySetCommandImportance", imp, "CmdGotoPos", U.walkable(to.x, to.y)) then return false end
+	if not U.call(s, "TrySetCommandImportance", imp, "CmdGotoPos", to_pt) then return false end
 	local run = SM.state.run[s] or {}
 	if not run.target then run.target = U.valid(target) and target or nil end
 	run.step = step and true or nil
+	run.tower, run.spot = tower, tower and spot or nil
 	SM.state.run[s] = run
+	if tower then SM.state.tower_trips = SM.state.tower_trips + 1 end
 	if cover then SM.state.covered = SM.state.covered + 1 end
-	return true
-end
-
--- Heads up tower t (spot: its Slab spot, an engine point).
-local function start_climb(s, t, spot, imp)
-	local target = U.target_of(s)
-	if not U.call(s, "TrySetCommandImportance", imp, "CmdGotoPos", spot) then return false end
-	local old = SM.state.run[s]
-	SM.state.run[s] = { tower = t, target = old and old.target or (U.valid(target) and target or nil) }
-	SM.state.tower_trips = SM.state.tower_trips + 1
 	return true
 end
 
@@ -464,30 +479,26 @@ function SM.tick()
 			-- Melee, slowed (e.g. a lightning injury) or nowhere: stand and fight.
 			if run then stop_run(s, run, pos or { x = 0, y = 0 }, pos and active or {}, range or 0, imp) end
 		elseif run and run.tower then
-			-- Climbing: on top (or stopped short), turn and fire; someone else got
-			-- there first, fight from here.
+			-- Running up a tower: on top (or stopped short), turn and fire. Near
+			-- the top, finish the climb; before that the usual rules end the run.
+			-- Someone else got there first: an ordinary run from here.
 			if tower == run.tower or arrived then
 				if tower ~= run.tower then
 					st.failed[s] = st.failed[s] or {}
 					st.failed[s][run.tower] = now
 				end
 				stop_run(s, run, pos, active, range, imp)
-			elseif not SM.tower_free(run.tower, s) then
-				stop_run(s, run, pos, active, range, imp)
-			else
+			elseif SM.tower_free(run.tower, s) and U.dist(pos, run.spot) <= cfg.tower_finish_m * 1000 then
 				n = n + 1
+			else
+				if not SM.tower_free(run.tower, s) then run.tower, run.spot = nil, nil end
+				n = n + SM.kite(s, run, pos, active, range, imp, allies, arrived, walking, now)
 			end
 		elseif tower then
 			-- On a tower: hold it. No runs, no steps back.
 			if run then stop_run(s, run, pos, active, range, imp) end
 		else
-			local t, spot
-			if cfg.towers then t, spot = SM.pick_tower(s, pos, active) end
-			if t and start_climb(s, t, spot, imp) then
-				n = n + 1
-			else
-				n = n + SM.kite(s, run, pos, active, range, imp, allies, arrived, walking, now)
-			end
+			n = n + SM.kite(s, run, pos, active, range, imp, allies, arrived, walking, now)
 		end
 	end
 	return n
@@ -559,5 +570,41 @@ function SM.active()
 	return U.any_with(SM.toggle)
 end
 
-SM.install = SM.install_restriction
+-- Holding a tower: Skirmish on (and towers), standing on one. The game must
+-- not move them in combat, and they shoot rather than use the knife.
+function SM.holds_tower(s)
+	return SM.Config.towers and U.field(s, SM.toggle) == true and U.on_tower(s) ~= nil
+end
+
+-- Wraps Human.CanMoveInCombat once, the way Ranged Weapons Only wraps
+-- GetAttackWeapons: the marker on the class keeps a reload (or another mod
+-- wrapping over ours) from wrapping twice; the wrapper calls the check stored
+-- on the marker, which every patch() refreshes. Returns true once in place.
+function SM.patch()
+	local classes = U.global("g_Classes")
+	local human = type(classes) == "table" and classes.Human
+	if type(human) ~= "table" then return false end
+	local current = rawget(human, "CanMoveInCombat")
+	if type(current) ~= "function" then return false end
+	local m = rawget(human, "AdvancedCombat_SkirmishTower")
+	if type(m) ~= "table" then
+		m = { original = current }
+		m.wrapper = function(self, ...)
+			if m.holds(self) then return false end
+			return m.original(self, ...)
+		end
+		human.AdvancedCombat_SkirmishTower = m
+		human.CanMoveInCombat = m.wrapper
+	end
+	m.holds = function(s)
+		local ok, r = pcall(SM.holds_tower, s)
+		return ok and r
+	end
+	return true
+end
+
+function SM.install()
+	local ok = SM.install_restriction()
+	return SM.patch() and ok
+end
 AC.register("Skirmish", SM)

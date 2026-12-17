@@ -27,10 +27,18 @@ RO.Version = "1.0.0"
 RO.toggle = "ac_ranged_only"
 RO.Config = RO.Config or {}
 
--- The weapons to offer: only the ranged one when the toggle is on and the
--- first weapon is ranged. `...` is what the game's GetAttackWeapons returned.
+-- Only the ranged weapon: the toggle is on, or Skirmish holds them on a tower
+-- (the knife would take them down to the enemy).
+local function ranged_only(unit)
+	if U.field(unit, RO.toggle) == true then return true end
+	local sm = AC.Skirmish
+	return sm and sm.holds_tower and sm.holds_tower(unit) or false
+end
+
+-- The weapons to offer: only the ranged one when ranged_only and the first
+-- weapon is ranged. `...` is what the game's GetAttackWeapons returned.
 function RO.filter(unit, first, ...)
-	if first ~= nil and select("#", ...) > 0 and U.field(unit, RO.toggle) == true then
+	if first ~= nil and select("#", ...) > 0 and ranged_only(unit) then
 		local def = U.weapon_def(first)
 		if def and def.AttackType == "ranged" then return first end
 	end
