@@ -85,15 +85,15 @@ def test_hooks_human_attacked_once_across_reloads(mod):
     from conftest import MOD, code_files
     rt, AC = mod(SCENE)
     g = rt.globals()
-    assert g.HandlerCount("HumanAttacked") == 1
+    assert g.HandlerCount("HumanAttacked") == 2  # this feature's and Escort's
     AC.HelpFightBack.install()
-    assert g.HandlerCount("HumanAttacked") == 1
+    assert g.HandlerCount("HumanAttacked") == 2
     # A mod reload: every code file again, in a fresh mod environment.
     env = rt.eval("MakeModEnv()")
     run = rt.eval("function(code, env, name) return assert(load(code, name, 't', env))() end")
     for f in code_files():
         run((MOD / f).read_text(encoding="utf-8"), env, f)
-    assert g.HandlerCount("HumanAttacked") == 1
+    assert g.HandlerCount("HumanAttacked") == 2
     # The one handler calls the reloaded code: one response per attack, counted there.
     assert attack(rt) == 1
     assert env.AdvancedCombat.HelpFightBack.stats().responses == 1
