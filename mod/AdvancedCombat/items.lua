@@ -23,4 +23,8 @@ PlaceObj('ModItemCode', {
 	'name', "Escort",
 	'CodeFileName', "Code/Escort.lua",
 }),
+PlaceObj('ModItemCode', {
+	'name', "Spare",
+	'CodeFileName', "Code/Spare.lua",
+}),
 }

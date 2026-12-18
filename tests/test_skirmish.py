@@ -93,6 +93,47 @@ def test_runs_only_while_reloading_with_a_pursuer_too_close(sm):
     assert SM.is_stepping(g.Archer) and SM.stats().steps_back == 1
 
 
+@pytest.mark.parametrize("roll,pct", [("0", 93), ("n - 1", 98), ("nil", 95.5)])
+def test_runs_towards_93_to_98_pct_of_range(sm, roll, pct):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + f"; Archer.Random = function(self, n) return {roll} end")
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    assert abs((8000 - g.Moves[1].x) - 25000 * pct / 100) <= 2  # from Bug, 8 m away
+
+
+def test_stays_near_max_range_while_reloading(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + "; Archer.Random = function(self, n) return n - 1 end; Far.at = { 90000, 0 }")
+    reload(rt, 3000)
+    ex("Bug.at = { 23300, 0 }")  # just over 93% of 25 m
+    assert SM.tick() == 0
+    ex("Bug.at = { 23200, 0 }")
+    assert SM.tick() == 1
+    # To 98%, not a full min_step: that would end out of firing range.
+    assert abs((23200 - g.Moves[1].x) - 24500) <= 2
+    ex("Archer.at = { -500, 0 }")  # 94.8%: on to the distance the run was for
+    assert SM.tick() == 1 and len(g.Attacks) == 0
+    ex("Archer.at = { -1300, 0 }")
+    assert SM.tick() == 0
+    assert list(g.Attacks.values()) == [20] and not SM.is_stepping(g.Archer)
+
+
+def test_stops_to_shoot_when_reloaded_short_of_max_range(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + "; Bug.at = { 18000, 0 }")
+    reload(rt, 2000)
+    assert SM.tick() == 1
+    ex("Archer.at = { -2000, 0 }; Clock = Clock + 1700")  # 80% of range
+    SM.tick()
+    assert list(g.Attacks.values()) == [20]
+    reload(rt, 0)
+    assert SM.tick() == 0 and len(g.Moves) == 1  # ready: stands and shoots
+
+
 def test_turns_and_fires_at_the_closest_enemy_once_reloaded(sm):
     rt, SM = sm
     g, ex = rt.globals(), rt.execute

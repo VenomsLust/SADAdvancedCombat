@@ -7,17 +7,18 @@ Skirmish applies whenever a survivor with it on and a ranged weapon is **in comb
 drafted, or undrafted and fighting (for example with *Fight back attackers*). Undrafted
 survivors who are working or fleeing are left to the game.
 
-They **run while reloading**:
+They **stay near their maximum range**: they back off while reloading, and stop to shoot
+once reloaded.
 
 1. Standing, they shoot as usual.
 2. While their weapon cools down between shots and an enemy that is **after them** is
-   closer than 55% of their weapon range, they run: away from every active enemy in
-   range, towards about 95% of it.
+   closer than 93% of their weapon range, they run: away from every active enemy in
+   range, towards a point 93-98% of it from the nearest one (picked anew for each run).
 3. Just before the weapon is ready, if no pursuer is **at their heels** (within 4 m),
    they stop, turn and fire at the **closest enemy in range**. With a pursuer at their
    heels they keep running, but for at most 1.5 s past ready; then they fire anyway, so
    a pursuer as fast as them can't keep them from ever shooting.
-4. They also stop running once no pursuer is in the danger band any more.
+4. They also stop running once no pursuer is closer than the distance the run was for.
 
 **Bugs too close.** While reloading, if **any** active enemy is within 5 m (whoever it's
 after: a pack charging through the group past them), they take a short step of about 4 m
@@ -69,6 +70,6 @@ so the setting carries over in existing saves. Don't enable the old Skirmish Mod
 alongside Advanced Combat: both would move the same survivors.
 
 Tuning lives in `AdvancedCombat.Skirmish.Config` (`mod/AdvancedCombat/Code/Skirmish.lua`):
-`give`, `keep`, `min_range_m`, `slow_pct`, `min_run_ms`, `lead_ms`, `heels_m`,
+`keep_min`, `keep_max`, `min_range_m`, `slow_pct`, `min_run_ms`, `lead_ms`, `heels_m`,
 `heels_grace_ms`, `min_step`, `ally_cover` (on/off), `cover_pct`, `path_clear_m`, `crowd_m`, `back_step_m`,
 `towers` (on/off), `tower_m`, `tower_finish_m`, `tower_retry_ms`. The SAD Bridge's `advanced_combat action=set` changes them live.

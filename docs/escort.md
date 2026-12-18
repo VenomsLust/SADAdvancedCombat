@@ -18,6 +18,8 @@ An escorting drone:
   else goes to the closest spot outside;
 - **attacks** the hostile closest to the survivor, within 60 m of them. One that is
   attacking them comes first. Grazing, sleeping or fleeing creatures are left alone;
+- **spares** creatures that are pacified, tamed or marked for taming, and breaks off if its
+  target becomes one. One marked for taming that attacks someone again is fair game;
 - **switches target** mid-fight by the same rule, but only to one at least 5 m closer to
   the survivor, so it doesn't keep switching in a swarm;
 - **says so**: its info panel shows *Escorting &lt;name&gt;* as the Activity, where the

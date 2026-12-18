@@ -173,8 +173,18 @@ function U.survivors()
 	return type(list) == "table" and list or {}
 end
 
+-- A creature the player wants alive: pacified, tamed, or marked for taming (unless it's
+-- attacking someone again). The game still counts it as a valid target, except for
+-- pacifying weapons (UnitAnimal:CanBeTargeted), and it can stay in the notifications.
+function U.spared(o)
+	if U.field(o, "forced_pacification") or U.field(o, "is_tamed") then return true end
+	if U.field(o, "attack_target") then return false end
+	return U.call(o, "GetTamingActivityObject") and true or false
+end
+
 -- Living enemies from the game's threat notifications: { obj, pos, command,
 -- active } (active: coming at someone, not idle / eating / sleeping / fleeing).
+-- Leaves out the ones to spare.
 local PASSIVE = { Idle = true, CmdEat = true, CmdSleep = true, CmdRoam = true,
 	CmdDespawn = true, Flee = true, CmdIdle = true }
 function U.enemies()
@@ -184,7 +194,7 @@ function U.enemies()
 	for _, id in ipairs(AC.Config.notifications) do
 		local list = objs[id]
 		for _, o in ipairs(type(list) == "table" and list or {}) do
-			if not seen[o] and U.valid(o) and not U.call(o, "IsDead") then
+			if not seen[o] and U.valid(o) and not U.call(o, "IsDead") and not U.spared(o) then
 				seen[o] = true
 				local p = U.pos_of(o)
 				if p then

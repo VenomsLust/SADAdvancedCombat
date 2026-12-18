@@ -68,6 +68,7 @@ local function would_fight(s, attacker)
 		and U.field(s, "can_attack")
 		and not U.call(s, "IsAttackTargetIgnored", attacker)
 		and U.call(attacker, "CanBeAttacked", s)
+		and not U.spared(attacker)
 		and U.call(s, "IsAggressive", "responding_to_attack")
 end
 

@@ -22,6 +22,8 @@
 --     that hasn't been that close yet may defend itself on the way);
 --   * attacks the hostile closest to the survivor, within guard_m of them, with the game's
 --     own RespondToAttack. One that is attacking the survivor comes first;
+--   * leaves creatures alone that are pacified, tamed or marked for taming (U.spared), and
+--     breaks off when its target becomes one;
 --   * switches target mid-fight by the same rule, but only to one at least switch_m closer
 --     to the survivor, so it doesn't keep switching in a swarm;
 --   * while the survivor is indoors, waits outside: hovers where it is if that's near,
@@ -31,7 +33,8 @@
 --     doesn't take a unit out of its station.
 -- An idle drone flies home, and at 5x speed over a second of game time passes between
 -- ticks: enough to dock again and loop. So hovering is queued behind every CmdGotoPos
--- and attack, and an escorting drone is never idle in between. Hovering is the game's
+-- and attack, and an escorting drone is never idle in between. Idle, the game's work
+-- scheduler also hands it a "Combat" job at once, with a target of its own. Hovering is the game's
 -- CmdDraftMode, at importance 0 so anything can replace it (the drone isn't drafted).
 -- An attacker that hits the survivor is handled at once (Msg "HumanAttacked").
 --
@@ -43,7 +46,7 @@ local U = AC.Util
 
 local ES = AC.Escort or {}
 
-ES.Version = "1.3.0"
+ES.Version = "1.3.2"
 ES.FIELD = "ac_escort"
 ES.ORDER = "AdvancedCombat_Escort"
 ES.STOP_ORDER = "AdvancedCombat_StopEscort"
@@ -140,9 +143,19 @@ local function then_hover(d)
 end
 
 local function hover(d)
-	if U.field(d, "command") == HOVER or not U.call(d, "CanSetCommand", HOVER, 0) then return end
+	if U.field(d, "command") == HOVER then
+		if U.field(d, "current_activity") then U.call(d, "SetActivity", false) end
+		return
+	end
+	if not U.call(d, "CanSetCommand", HOVER, 0) then return end
 	if U.field(d, "current_activity") then U.call(d, "SetActivity", false) end
 	U.call(d, "TrySetCommandImportance", 0, HOVER)
+end
+
+-- Ends d's fight. An attack runs at the draft importance; a plain CmdInterrupt wouldn't.
+local function break_off(d)
+	if U.field(d, "current_activity") then U.call(d, "SetActivity", false) end
+	if U.call(d, "TrySetCommandImportance", U.draft_importance(), "CmdInterrupt") then then_hover(d) end
 end
 
 local function go(d, p)
@@ -205,6 +218,7 @@ local function can_fight(d, enemy)
 	return U.field(d, "can_attack")
 		and not U.call(d, "IsAttackTargetIgnored", enemy)
 		and U.call(enemy, "CanBeAttacked", d)
+		and not U.spared(enemy)
 		and U.call(d, "IsAggressive", "responding_to_attack")
 end
 
@@ -266,6 +280,7 @@ local function better_target(d, s, spos, enemies)
 	if not U.valid(cur) then return nil end
 	local e, dist, coming = ES.pick(d, s, spos, enemies)
 	if not e or e == cur then return nil end
+	if U.spared(cur) then return e end
 	local cur_coming = coming_at(cur, s)
 	if coming ~= cur_coming then return coming and e or nil end
 	local cur_dist = U.dist(spos, U.pos_of(cur))
@@ -378,14 +393,18 @@ local function step(d, s, enemies)
 	local now = U.game_time()
 	if U.fighting(d) then
 		ES.state.wait[d] = nil
-		-- An attack runs at the draft importance; a plain CmdInterrupt wouldn't end it.
 		if not near and ES.state.arrived[d] == s then
 			ES.state.next[d] = now + ES.Config.recall_ms
-			U.call(d, "TrySetCommandImportance", U.draft_importance(), "CmdInterrupt")
+			return break_off(d)
 		elseif near and now >= (ES.state.next[d] or 0) then
 			local e = better_target(d, s, spos, enemies)
-			if e then ES.attack(d, e, true) end
+			if e and ES.attack(d, e, true) then return end
 		end
+		-- The game would fight on until its target is dead.
+		local cur = current_target(d)
+		if U.valid(cur) and U.spared(cur) then return break_off(d) end
+		-- A fight the game started (its Combat job, hitting back) has no hover queued.
+		if not U.call(d, "HasCommandsInQueue") then then_hover(d) end
 		return
 	end
 	-- Beyond the leash, come closer first: the fight would be broken off at once.

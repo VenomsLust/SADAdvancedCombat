@@ -47,6 +47,7 @@ end
 g_Classes.CombatQuadcopter = {
   GetMinMaxLeaderDist = function() return 1, 2 end,
   GetIPActivityCurrent = function(self) return self.current_activity or "Idle" end,
+  IsAttackTarget = function() return true end,
 }
 function Drone(h, x)
   local d = placed(make("CombatQuadcopter", h, { command = "Idle", can_attack = true, player = UIPlayer }), x)
@@ -61,6 +62,7 @@ function Drone(h, x)
     self.command, self.cur_imp = c, i or imp[c] or 0
     self.queue, self.goto_target = nil, nil
     self.attack_target = nil
+    -- Ends at once; idle unless something is queued meanwhile (see QueueCommandImportance).
     if c == "CmdInterrupt" then self.command, self.cur_imp = "Idle", 0 end
     return true
   end
@@ -69,7 +71,10 @@ function Drone(h, x)
     if ok and c == "CmdGotoPos" then self.dest = p end
     return ok
   end
-  d.QueueCommandImportance = function(self, i, c) self.queue = { i, c } end
+  d.QueueCommandImportance = function(self, i, c)
+    if self.command == "Idle" then self.command, self.cur_imp = c, i else self.queue = { i, c } end
+  end
+  d.HasCommandsInQueue = function(self) return self.queue ~= nil end
   d.ClearCommandQueue = function(self) self.queue = nil end
   -- The current command ends: the queued one, else Idle.
   d.Finish = function(self)
@@ -454,7 +459,7 @@ def test_breaks_off_beyond_the_leash_and_waits_before_the_next_attack(es):
     assert ev(rt, "D.command") == "WaitAttackTarget"
     rt.execute("D.at = 81000")
     ES.tick()
-    assert ev(rt, "D.command") == "Idle"
+    assert ev(rt, "D.command") == "CmdDraftMode"
     ES.tick()
     assert ev(rt, "D.command") == "CmdFollowLeader" and responses(rt) == [60]
     rt.execute("Clock = 23000")
@@ -465,7 +470,7 @@ def test_breaks_off_beyond_the_leash_and_waits_before_the_next_attack(es):
     assert responses(rt) == [60, 60]
     rt.execute("D.at = 81000")  # again, without having been back at their side
     ES.tick()
-    assert ev(rt, "D.command") == "Idle"
+    assert ev(rt, "D.command") == "CmdDraftMode"
 
 
 def switch_scene(rt, ES, first):
@@ -524,6 +529,69 @@ def test_hit_while_the_drone_fights_something_else(es):
     switch_scene(rt, ES, "Bug(60, 10000)")
     rt.execute("Bug(61, 12000); Msg('HumanAttacked', Ada, HandleToObject[61])")
     assert responses(rt) == [60, 61]
+
+
+SPARE = ["B.forced_pacification = true", "B.is_tamed = true",
+         "B.attack_target = nil; B.GetTamingActivityObject = function() return {} end"]
+
+
+@pytest.mark.parametrize("spare", SPARE)
+def test_breaks_off_when_its_target_is_pacified_or_to_be_tamed(es, spare):
+    # Reported in game: it went on attacking a pacified Broodmother marked for taming.
+    rt, ES = es
+    switch_scene(rt, ES, "B = Bug(60, 10000, Ada)")
+    rt.execute(spare)
+    ES.tick()
+    ES.tick()
+    assert ev(rt, "D.command") == "CmdFollowLeader" and responses(rt) == [60]
+    rt.execute("Clock = Clock + 5000; Msg('HumanAttacked', Bram, B)")
+    ES.tick()
+    assert responses(rt) == [60]
+
+
+def test_a_fight_the_game_started_does_not_end_idle(es):
+    # Idle, the game's scheduler gives it a Combat job, which picked the pacified bug again.
+    rt, ES = es
+    escort_ada(rt, ES)
+    rt.execute("B = Bug(60, 10000); D.command, D.cur_imp, D.attack_target = 'CmdActivityFunc', 0, B;"
+               "D.current_activity = 'Combat'; Clock = Clock + 1000")
+    ES.tick()
+    assert ev(rt, "D.queue[2]") == "CmdDraftMode"
+    rt.execute("B.forced_pacification = true")
+    ES.tick()
+    assert ev(rt, "D.command") == "CmdDraftMode" and not ev(rt, "D.current_activity")
+
+
+def test_the_games_search_skips_pacified_creatures(es):
+    rt, _ = es
+    rt.execute("B = Bug(60, 5000)")
+    search = "g_Classes.CombatQuadcopter.IsAttackTarget(D, B)"
+    assert ev(rt, search)
+    rt.execute("B.forced_pacification = true")
+    assert not ev(rt, search)
+    rt.execute("D.Invader = true")  # not for enemy drones
+    assert ev(rt, search)
+
+
+def test_turns_to_another_hostile_when_its_target_is_pacified(es):
+    rt, ES = es
+    switch_scene(rt, ES, "B = Bug(60, 5000, Ada)")
+    rt.execute("B.forced_pacification = true; Bug(61, 30000)")
+    ES.tick()
+    assert responses(rt) == [60, 61]
+
+
+def test_fights_a_creature_marked_for_taming_that_attacks(es):
+    rt, ES = es
+    rt.execute("Bug(60, 5000, Ada).GetTamingActivityObject = function() return {} end")
+    escort_ada(rt, ES)
+    assert responses(rt) == [60]
+
+
+def test_no_feature_sees_a_pacified_creature_as_an_enemy(mod):
+    rt, AC = mod(SCENE)
+    rt.execute("Bug(60, 5000, Ada).forced_pacification = true; Bug(61, 6000)")
+    assert len(AC.Util.enemies()) == 1
 
 
 def test_shooting_an_obstruction_is_not_a_target_change(es):

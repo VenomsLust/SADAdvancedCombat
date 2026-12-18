@@ -1,11 +1,12 @@
 -- Advanced Combat / Skirmish: a "Skirmish" toggle in every survivor's Other restrictions.
 --
 -- A survivor with it on and a ranged weapon, in combat (drafted, or undrafted
--- and fighting: e.g. Fight back attackers), runs while reloading:
+-- and fighting: e.g. Fight back attackers), stays near their maximum range: they
+-- back off while reloading and stop to shoot once reloaded:
 --   1. Standing, they shoot as usual.
 --   2. While the weapon cools down ("reloading") and an enemy that is after them
---      (its attack_target) is closer than range * (1 - give), they run: away
---      from every active enemy in range, towards ~95% of their range. With
+--      (its attack_target) is closer than 93% of their range, they run: away
+--      from every active enemy in range, towards 93-98% of their range. With
 --      ally_cover they take the straightest way out (up to 90 degrees off)
 --      that ends inside another drafted ranged survivor's firing range and
 --      doesn't pass an enemy on the way; straight away if there is none.
@@ -18,8 +19,8 @@
 --     a pack charging through the group), they step back_step_m away (same
 --     path rules), then turn and fire on arrival or once the weapon is ready;
 --     if that enemy turns on them, the step becomes a run.
---   4. They also stop (and fire when ready) once no pursuer is in the danger
---      band any more, or when they reach the end of their run with the weapon
+--   4. They also stop (and fire when ready) once no pursuer is closer than
+--      the distance the run was for, or when they reach the end of their run with the weapon
 --      ready.
 --   * enemies that are idle, eating, sleeping or fleeing are ignored;
 --   * survivors under 50% of their normal speed (base + traits; slowed, e.g.
@@ -70,20 +71,20 @@ local U = AC.Util
 
 local SM = AC.Skirmish or {}
 
-SM.Version = "2.4.0"
+SM.Version = "2.6.0"
 SM.RESTRICTION_ID = "sad_skirmish" -- the id older SAD Bridge / Skirmish Mode saves used
 SM.toggle = SM.RESTRICTION_ID
 
 SM.Config = SM.Config or {
-	give = 0.45,              -- run when a pursuer is closer than (1 - give) * range
-	keep = 95,                -- run towards this % of range from the nearest enemy
+	keep_min = 93,            -- run when a pursuer is closer than this % of range ...
+	keep_max = 98,            -- ... to between keep_min and this % of it, picked anew for each run
 	min_range_m = 4,          -- shorter weapons are melee: no kiting
 	slow_pct = 50,            -- below this % of their normal speed: hold ground
 	min_run_ms = 800,         -- don't start a run with less reload than this left (game ms)
 	lead_ms = 400,            -- stop running this long before the weapon is ready (turn + aim)
 	heels_m = 4,              -- a pursuer this close keeps them running ...
 	heels_grace_ms = 1500,    -- ... until this long past ready (game ms), then they fire anyway
-	min_step = 2500,          -- shortest run (mm)
+	min_step = 2500,          -- shortest run (mm), unless it would end beyond keep_max
 	ally_cover = true,        -- prefer runs that end inside an ally's firing range ...
 	cover_pct = 90,           -- ... within this % of that ally's weapon range
 	path_clear_m = 5,         -- a run whose path passes this close to an enemy is cut off
@@ -95,9 +96,9 @@ SM.Config = SM.Config or {
 	tower_retry_ms = 10000,   -- a tower they couldn't get up is skipped this long (game ms)
 }
 
--- Allowed ranges for AdvancedCombat.set (give 0.2 made fighters walk more than shoot).
+-- Allowed ranges for AdvancedCombat.set.
 SM.Limits = {
-	give = { 0.05, 0.6 }, keep = { 50, 100 }, min_range_m = { 0, 100 }, slow_pct = { 0, 100 },
+	keep_min = { 50, 100 }, keep_max = { 50, 100 }, min_range_m = { 0, 100 }, slow_pct = { 0, 100 },
 	min_run_ms = { 0, 10000 }, lead_ms = { 0, 3000 }, heels_m = { 0, 20 }, heels_grace_ms = { 0, 10000 },
 	min_step = { 0, 20000 }, cover_pct = { 50, 100 }, path_clear_m = { 0, 20 },
 	crowd_m = { 0, 20 }, back_step_m = { 1, 15 }, tower_m = { 0, 100 }, tower_finish_m = { 0, 20 }, tower_retry_ms = { 0, 60000 },
@@ -240,7 +241,11 @@ function SM.kite_point(pos, enemies, range, keep, self_unit, allies, fixed_step)
 	local len = U.isqrt(vx * vx + vy * vy)
 	if len == 0 then vx, vy, len = 0, 1000, 1000 end
 	local step = keep - nearest
-	if step < SM.Config.min_step then step = SM.Config.min_step end
+	if step < SM.Config.min_step then
+		-- Not out of their own firing range: they'd have to walk back to shoot.
+		local most = range * SM.Config.keep_max // 100 - nearest
+		step = most < SM.Config.min_step and (most > step and most or step) or SM.Config.min_step
+	end
 	if fixed_step then step = fixed_step end
 	local straight = { x = pos.x + vx * step // len, y = pos.y + vy * step // len }
 	if not (SM.Config.ally_cover and allies and #allies > 0) then return straight, false end
@@ -395,7 +400,8 @@ end
 local function stop_run(s, run, pos, active, range, imp)
 	SM.state.run[s] = nil
 	local t = closest_in_range(pos, active, range)
-	if not t and not U.on_tower(s) and U.valid(run.target) and not U.call(run.target, "IsDead") then
+	if not t and not U.on_tower(s) and U.valid(run.target) and not U.call(run.target, "IsDead")
+		and not U.spared(run.target) then
 		t = run.target
 	end
 	if t then
@@ -406,11 +412,22 @@ local function stop_run(s, run, pos, active, range, imp)
 	end
 end
 
+-- How far from the nearest enemy this run should end (mm): a random point between
+-- keep_min and keep_max % of range.
+function SM.keep_dist(s, range)
+	local lo = range * SM.Config.keep_min // 100
+	local hi = range * SM.Config.keep_max // 100
+	if hi <= lo then return lo end
+	local r = U.call(s, "Random", hi - lo + 1, "AdvancedCombat_Skirmish")
+	return lo + (type(r) == "number" and r or (hi - lo) // 2)
+end
+
 -- Starts (or continues) a run; with `step` (mm) a short back-off step instead.
 -- With a vacant tower nearby the run heads for it: a run all the way up, a
 -- step `step` towards it (or up, if it's that close).
 local function start_run(s, pos, active, range, imp, allies, step)
 	local tower, to_pt, cover
+	local keep = SM.keep_dist(s, range)
 	local t, pt, spot, d
 	if SM.Config.towers then t, pt, spot, d = SM.pick_tower(s, pos, active) end
 	if t and (not step or d <= step) then
@@ -420,7 +437,7 @@ local function start_run(s, pos, active, range, imp, allies, step)
 		to_pt = U.walkable(q.x, q.y)
 	else
 		local to
-		to, cover = SM.kite_point(pos, active, range, range * SM.Config.keep // 100, s, allies, step)
+		to, cover = SM.kite_point(pos, active, range, keep, s, allies, step)
 		if not to then return false end
 		to_pt = U.walkable(to.x, to.y)
 	end
@@ -429,6 +446,7 @@ local function start_run(s, pos, active, range, imp, allies, step)
 	local run = SM.state.run[s] or {}
 	if not run.target then run.target = U.valid(target) and target or nil end
 	run.step = step and true or nil
+	run.keep = keep
 	run.tower, run.spot = tower, tower and spot or nil
 	SM.state.run[s] = run
 	if tower then SM.state.tower_trips = SM.state.tower_trips + 1 end
@@ -510,8 +528,8 @@ function SM.kite(s, run, pos, active, range, imp, allies, arrived, walking, now)
 	local cfg, st = SM.Config, SM.state
 	local left = SM.reload_left(s)
 	local _, pd = nearest_pursuer(s, pos, active)
-	local close = range * (100 - (cfg.give * 100) // 1) // 100
-	local danger = pd and pd < close
+	-- Closer than keep_min starts a run; once running, they go on to the distance it was for.
+	local danger = pd and pd < (run and not run.step and run.keep or range * cfg.keep_min // 100)
 	if run and run.step and danger then run.step = nil end -- the bug turned on them: a real run now
 	if run and run.step then
 		-- Back-off step: done on arrival or once the weapon is ready.

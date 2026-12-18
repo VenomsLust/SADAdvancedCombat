@@ -63,21 +63,21 @@ def test_describe_lists_features_settings_and_stats(mod):
     d = AC.describe()
     assert d.api == 1 and d.version == AC.Version
     sk = d.features.Skirmish
-    assert sk.toggle == "sad_skirmish" and sk.config.give == 0.45
+    assert sk.toggle == "sad_skirmish" and sk.config.keep_min == 93
     assert sk.config.notifications is None  # only plain settings
     assert sk.stats.steps_back == 0
 
 
 def test_set_checks_names_and_types_and_clamps(mod):
     rt, AC = mod()
-    assert AC.set("Skirmish", "give", 0.3) == 0.3 and AC.Skirmish.Config.give == 0.3
-    assert AC.set("Skirmish", "give", 5) == 0.6  # clamped to Limits
-    assert AC.set("Skirmish", "give", "0.25") == 0.25  # numbers from strings
+    assert AC.set("Skirmish", "keep_min", 80) == 80 and AC.Skirmish.Config.keep_min == 80
+    assert AC.set("Skirmish", "keep_min", 500) == 100  # clamped to Limits
+    assert AC.set("Skirmish", "keep_min", "62.5") == 62.5  # numbers from strings
     value, err = AC.set("Skirmish", "nope", 1)
     assert value is None and "no setting" in err
-    value, err = AC.set("Skirmish", "give", True)
+    value, err = AC.set("Skirmish", "keep_min", True)
     assert value is None and "number" in err
-    value, err = AC.set("Nope", "give", 1)
+    value, err = AC.set("Nope", "keep_min", 1)
     assert value is None and "no feature" in err
 
 
