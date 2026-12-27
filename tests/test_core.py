@@ -105,3 +105,26 @@ def test_mod_definition_files_parse(mod):
     for name in ("metadata.lua", "items.lua"):
         result = load((MOD / name).read_text(encoding="utf-8"))
         assert result.ok is not None, f"{name}: {result.err}"
+
+
+def test_loop_keeps_up_with_the_game_speed(mod):
+    rt, AC = mod()
+    for factor, ms in ((0, 250), (1000, 250), (2000, 125), (5000, 50), (10000, 50)):
+        rt.execute(f"function GetTimeFactor() return {factor} end")
+        assert AC.interval() == ms
+
+
+def test_only_game_time_features_tick_on_the_extra_passes(mod):
+    rt, AC = mod()
+    assert AC.Skirmish.game_time is True
+    rt.execute("Log = {}")
+    AC.features = rt.table_from([])
+    AC.register("Quick", rt.eval("{ game_time = true, tick = function() Log[#Log + 1] = 'Quick' end }"))
+    AC.register("Normal", rt.eval("{ tick = function() Log[#Log + 1] = 'Normal' end }"))
+    rt.execute("Passes = 0; function GetTimeFactor() return 5000 end")
+    rt.globals().AC = AC
+    rt.execute("""AC.running = nil
+      function Sleep(ms) Passes = Passes + 1; if Passes == 10 then AC.running = false end end""")
+    AC.Start()  # the stub runs the loop right here: 10 passes of 50 ms
+    log = list(rt.globals().Log.values())
+    assert log.count("Quick") == 10 and log.count("Normal") == 2

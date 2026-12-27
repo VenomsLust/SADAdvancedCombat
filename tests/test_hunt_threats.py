@@ -98,3 +98,73 @@ def test_on_a_tower_hunts_only_within_weapon_range(ht):
     assert HT.radius(g.Hunter) == 25000
     rt.execute("Hunter.on_tower = false")
     assert HT.radius(g.Hunter) == 50000
+
+
+# Drafted and sent after Runner (30 m) by the mod; every order is a new thread.
+CHASING = """
+Hunter.ac_hunt_threats = true; Hunter.drafted = true; Hunter.command = 'CmdDraftMode'
+local try = Hunter.TryAttackTargetReason
+Hunter.TryAttackTargetReason = function(self, r, t) self.command_thread = {}; return try(self, r, t) end
+Hunter.TrySetCommandImportance = function(self, imp, cmd)
+  self.command = cmd; self.command_thread = {}; self.attack_target = nil; return true
+end
+"""
+
+
+def test_pursues_a_fleeing_target_until_another_threat_is_near(ht):
+    rt, HT = ht
+    ex = rt.execute
+    ex(CHASING + "; Grazer.at = { 26000, 0 }")
+    assert HT.tick() == 1 and orders(rt) == [21]
+    ex("Runner.command = 'Flee'")
+    for clock in (10250, 12500):
+        ex(f"Clock = {clock}")
+        assert HT.tick() == 0  # the grazer is out of range (25 m): goes on pursuing
+    assert rt.globals().Hunter.attack_target.handle == 21
+    ex("Grazer.at = { 24000, 0 }; Grazer.command = 'Flee'")
+    assert HT.tick() == 0  # fleeing too: no reason to switch
+    ex("Grazer.command = 'Idle'")
+    assert HT.tick() == 1 and orders(rt) == [21, 20] and HT.stats().switched == 1
+
+
+def test_switches_at_once_and_to_an_attacker_first(ht):
+    rt, HT = ht
+    rt.execute(CHASING)
+    assert HT.tick() == 1
+    rt.execute("Runner.command = 'Flee'; Distant.at = { 20000, 0 }")  # Grazer idles at 10 m
+    assert HT.tick() == 1 and orders(rt) == [21, 22]  # within retry_ms
+
+
+def test_shoots_a_fleeing_target_within_range(ht):
+    rt, HT = ht
+    rt.execute(CHASING)
+    assert HT.tick() == 1
+    rt.execute("Runner.command = 'Flee'; Runner.at = { 20000, 0 }")
+    assert HT.tick() == 0 and orders(rt) == [21]
+
+
+def test_keeps_a_fleeing_target_the_player_ordered(ht):
+    rt, HT = ht
+    rt.execute(CHASING)
+    assert HT.tick() == 1
+    # The player orders an attack on the very same bug.
+    rt.execute("Hunter:TryAttackTargetReason('DirectOrder', Runner); Clock = 12000; Runner.command = 'Flee'")
+    assert HT.tick() == 0 and orders(rt) == [21, 21]
+
+
+@pytest.mark.parametrize("players", [True, False])
+def test_a_skirmish_run_does_not_change_whose_target_it_is(mod, players):
+    rt, AC = mod(SCENE)
+    g, ex = rt.globals(), rt.execute
+    ex(CHASING + "; Hunter.sad_skirmish = true")
+    if players:
+        ex("Hunter:TryAttackTargetReason('DirectOrder', Runner)")
+    else:
+        assert AC.HuntThreats.tick() == 1
+    ex("Runner.at = { 20000, 0 }; Runner.attack_target = Hunter; Hunter.weapon_next_attack = Clock + 3000")
+    assert AC.Skirmish.tick() == 1  # just fired: runs
+    ex("Runner.at = { 30000, 0 }; Runner.command = 'Flee'; Runner.attack_target = nil; Clock = 12500")
+    AC.Skirmish.tick()  # nothing after her any more: back on her target
+    assert g.Hunter.attack_target.handle == 21
+    AC.HuntThreats.tick()
+    assert g.Hunter.attack_target.handle == (21 if players else 20)  # 20: the grazer at 10 m

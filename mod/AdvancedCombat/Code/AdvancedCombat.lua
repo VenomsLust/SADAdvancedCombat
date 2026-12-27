@@ -8,6 +8,8 @@
 --               add restrictions, UI entries, ...); returns true once in place
 --   active()    true when tick() has work to do (cheap check)
 --   tick()      one pass of the feature's logic, every Config.tick_ms (real time)
+--   game_time   true: tick every Config.tick_ms of game time instead, so more
+--               often at higher game speeds
 -- Errors in one feature are caught and printed; they never stop the others.
 --
 -- The mod sandbox has no math library and errors on undefined globals, so
@@ -22,6 +24,7 @@ AC.Version = "1.0.0"
 
 AC.Config = AC.Config or {
 	tick_ms = 250,
+	min_tick_ms = 50, -- shortest real time between two ticks of the game_time features
 	install_every_ms = 3000,
 	-- Enemies come from the game's threat notifications (g_NotificationObjs).
 	notifications = { "AnimalAttack", "AnimalAttack_Spawned", "AnimalsBerserk",
@@ -238,6 +241,29 @@ function U.fighting(s)
 	return U.valid(t) and not U.call(t, "IsDead")
 end
 
+-- Orders a survivor to attack t the way a right-click does, and remembers the
+-- order as the mod's. Every order runs in a new command thread, so one the
+-- player gives later, even on the same target, isn't mistaken for it.
+local ATTACK_FLAGS = 904 -- COMBAT_FORCE_AGGRESSION | KEEP_TARGET | NO_DISENGAGE | ANY_TARGET
+AC.orders = AC.orders or setmetatable({}, { __mode = "k" })
+function U.order_attack(s, t)
+	local ok = U.call(s, "TryAttackTargetReason", "DirectOrder", t, ATTACK_FLAGS)
+	if ok then AC.orders[s] = { target = t, thread = U.field(s, "command_thread") } end
+	return ok
+end
+
+-- Is the survivor carrying out an attack the mod ordered (not the player)?
+function U.on_our_order(s)
+	local o = AC.orders[s]
+	return o ~= nil and U.field(s, "command") == "WaitAttackTarget"
+		and U.target_of(s) == o.target and U.field(s, "command_thread") == o.thread
+end
+
+-- Is the enemy running away?
+function U.is_fleeing(o)
+	return U.field(o, "command") == "Flee" or U.field(o, "fleeing") == true
+end
+
 -- Drafted (manually controlled), conscious, living survivors with `toggle` on,
 -- not piloting a mech.
 function U.drafted_with(toggle)
@@ -388,17 +414,33 @@ local function run(feature, what)
 end
 
 -- One pass of the loop at real time `now`: installs (when due) and ticks
--- every active feature.
-function AC.step(now)
-	if now - (AC.last_install or -1e9) >= AC.Config.install_every_ms then
+-- every active feature. With `quick` (the extra passes at higher game speeds)
+-- only ticks the game_time features.
+function AC.step(now, quick)
+	if not quick and now - (AC.last_install or -1e9) >= AC.Config.install_every_ms then
 		for _, f in ipairs(AC.features) do run(f, "install") end
 		AC.last_install = now
 	end
 	for _, f in ipairs(AC.features) do
-		local ok, active = true, true
-		if f.active then ok, active = run(f, "active") end
-		if ok and active then run(f, "tick") end
+		if f.game_time or not quick then
+			local ok, active = true, true
+			if f.active then ok, active = run(f, "active") end
+			if ok and active then run(f, "tick") end
+		end
 	end
+end
+
+-- Real ms until the next pass: tick_ms of game time (1000 = normal speed).
+function AC.interval()
+	local tick = AC.Config.tick_ms
+	local fn = U.global("GetTimeFactor")
+	local ok, factor = false, nil
+	if type(fn) == "function" then ok, factor = pcall(fn) end
+	if not ok or type(factor) ~= "number" or factor <= 1000 then return tick end
+	local ms = tick * 1000 // factor
+	local least = AC.Config.min_tick_ms
+	if ms < least then ms = least end
+	return ms < tick and ms or tick
 end
 
 function AC.Start()
@@ -407,9 +449,14 @@ function AC.Start()
 	if type(create) ~= "function" or type(sleep) ~= "function" then return end
 	AC.running = true
 	create(function()
+		local waited = AC.Config.tick_ms
 		while AC.running do
-			AC.step(U.real_time())
-			sleep(AC.Config.tick_ms)
+			local quick = waited < AC.Config.tick_ms
+			if not quick then waited = 0 end
+			AC.step(U.real_time(), quick)
+			local ms = AC.interval()
+			waited = waited + ms
+			sleep(ms)
 		end
 	end)
 end

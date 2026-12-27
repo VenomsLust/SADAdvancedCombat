@@ -10,6 +10,10 @@
 --     WaitAttackTarget with no target, and re-ordering then interrupts the
 --     fight (the SAD Bridge's hold learnt this: 47 orders in 20 s);
 --   * at most one order per survivor every retry_ms (game time);
+--   * they pursue a target that flees, but attack orders keep their target, so
+--     they'd follow it blindly into the pack: once another threat that isn't
+--     fleeing is within their weapon range, they switch to that one (checked
+--     every tick, not every retry_ms). A target the player ordered is kept;
 --   * a survivor Skirmish has running is left alone;
 --   * on a tower they only hunt within their weapon range, so they stay up;
 --   * undrafted survivors are left to the game's AI.
@@ -21,8 +25,9 @@ local U = AC.Util
 
 local HT = AC.HuntThreats or {}
 
-HT.Version = "1.1.0"
+HT.Version = "1.2.0"
 HT.toggle = "ac_hunt_threats"
+HT.game_time = true -- a pursuit covers ground in game time: look around as often at any speed
 
 HT.Config = HT.Config or {
 	range_factor = 2.0,  -- hunt threats within this many times the survivor's weapon range
@@ -42,8 +47,6 @@ function HT.radius(s)
 	return r > floor and r or floor
 end
 
-local ATTACK_FLAGS = 904 -- COMBAT_FORCE_AGGRESSION | KEEP_TARGET | NO_DISENGAGE | ANY_TARGET
-
 function HT.install()
 	return U.install_restriction({
 		id = HT.toggle,
@@ -56,14 +59,15 @@ function HT.install()
 	})
 end
 
-HT.state = HT.state or { last = U.weak(), orders = 0 }
+HT.state = HT.state or { last = U.weak(), orders = 0, switched = 0 }
 
--- The closest threat within radius of pos: active ones first, then any.
-function HT.pick(pos, enemies, radius)
+-- The closest threat within radius of pos: active ones first, then any. With
+-- `standing` only ones that aren't fleeing.
+function HT.pick(pos, enemies, radius, standing)
 	local best, best_d, best_active
 	for _, e in ipairs(enemies) do
 		local d = U.dist(pos, e.pos)
-		if d and d <= radius then
+		if d and d <= radius and not (standing and U.is_fleeing(e.obj)) then
 			local better = not best
 				or (e.active and not best_active)
 				or (e.active == best_active and d < best_d)
@@ -78,6 +82,15 @@ local function has_target(s)
 	return U.valid(t) and not U.call(t, "IsDead")
 end
 
+-- Is the survivor following a target the mod gave them that flees, out of range?
+local function chasing_runaway(s, pos, range)
+	if not U.on_our_order(s) then return false end
+	local t = U.target_of(s)
+	if not U.is_fleeing(t) then return false end
+	local d = U.dist(pos, U.pos_of(t))
+	return d ~= nil and d > range
+end
+
 -- One pass. Returns how many survivors were sent after a threat.
 function HT.tick()
 	local hunters = U.drafted_with(HT.toggle)
@@ -88,14 +101,25 @@ function HT.tick()
 	local now = U.game_time()
 	local n = 0
 	for _, s in ipairs(hunters) do
-		if U.field(s, "command") == "CmdDraftMode" and not has_target(s)
+		local pos = U.pos_of(s)
+		local range = U.call(s, "GetAttackRange")
+		if type(range) ~= "number" then range = 0 end
+		local runaway = pos and chasing_runaway(s, pos, range)
+		if runaway then
+			-- Skirmish isn't running them: they are in the attack command.
+			local t = HT.pick(pos, enemies, range, true)
+			if t and U.order_attack(s, t) then
+				HT.state.last[s] = now
+				HT.state.switched = HT.state.switched + 1
+				n = n + 1
+			end
+		elseif U.field(s, "command") == "CmdDraftMode" and not has_target(s)
 			and not (skirmish and skirmish.is_stepping and skirmish.is_stepping(s))
 			and now - (HT.state.last[s] or -1e9) >= HT.Config.retry_ms then
-			local pos = U.pos_of(s)
 			local t = pos and HT.pick(pos, enemies, HT.radius(s))
 			if t then
 				HT.state.last[s] = now
-				if U.call(s, "TryAttackTargetReason", "DirectOrder", t, ATTACK_FLAGS) then
+				if U.order_attack(s, t) then
 					HT.state.orders = HT.state.orders + 1
 					n = n + 1
 				end
@@ -110,7 +134,7 @@ function HT.active()
 end
 
 function HT.stats()
-	return { orders = HT.state.orders }
+	return { orders = HT.state.orders, switched = HT.state.switched }
 end
 
 AC.register("HuntThreats", HT)

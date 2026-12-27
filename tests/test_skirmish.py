@@ -452,7 +452,7 @@ function MapGet(pt, r, cls) return Towers end
 def test_runs_up_a_vacant_tower_nearby(sm):
     rt, SM = sm
     g, ex = rt.globals(), rt.execute
-    ex(FIGHTING + TOWER)
+    ex(FIGHTING + TOWER + "; Archer.attack_target = Bug")
     reload(rt, 0)
     assert SM.tick() == 0 and len(g.Moves) == 0  # drafted, nothing to run from: stays put
     reload(rt, 3000)  # fired, Bug (8 m) after her: the run heads up the tower
@@ -615,3 +615,398 @@ def test_no_knife_on_a_tower(mod):
     assert weapons() == ["Bow", "Knife"]
     ex("Archer.on_tower = Tower")
     assert weapons() == ["Bow"]
+
+
+# A skilled survivor's laser pistol: 1.3 s between shots.
+PISTOL = FIGHTING + "; Archer.GetWeaponAttackCooldown = function(self, def) return self.cooldown or 1300 end"
+
+
+def test_a_fast_weapon_falls_back_over_several_shots(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(PISTOL + "; Bug.at = { 18000, 0 }")
+    reload(rt, 0)
+    assert SM.tick() == 0  # ready: fires first
+    reload(rt, 600)  # less than min_run_ms: a slow weapon would stand here
+    assert SM.tick() == 1 and len(g.Moves) == 1 and SM.stats().fall_backs == 1
+    ex("Clock = Clock + 1250")  # reloaded long ago, still falling back
+    assert SM.tick() == 1 and len(g.Attacks) == 0
+    ex("Clock = Clock + 250")
+    assert SM.tick() == 0 and list(g.Attacks.values()) == [20]
+    ex("Clock = Clock + 1000")
+    reload(rt, 1300)
+    assert SM.tick() == 0 and len(g.Moves) == 1  # stands and shoots for stand_ms
+    ex("Clock = Clock + 1000")
+    reload(rt, 1300)
+    assert SM.tick() == 1 and len(g.Moves) == 2
+
+
+def test_a_slow_weapon_does_not_skip_shots(sm):
+    rt, SM = sm
+    rt.execute(PISTOL + "; Archer.cooldown = 4000")
+    reload(rt, 600)
+    assert SM.tick() == 0
+    reload(rt, 3000)
+    assert SM.tick() == 1 and SM.stats().fall_backs == 0
+
+
+def test_a_fast_weapon_steps_back_from_a_crowding_bug(sm):
+    rt, SM = sm
+    rt.execute(PISTOL + "; Bug.attack_target = HandleToObject[2]; Bug.at = { 3000, 0 }")
+    reload(rt, 600)
+    assert SM.tick() == 1 and SM.stats().back_steps == 1
+    rt.execute("Clock = Clock + 1500")
+    assert SM.tick() == 0 and list(rt.globals().Attacks.values()) == [20]
+
+
+def test_a_blocked_way_is_swapped_for_an_open_one(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + "; Archer.IsCloserWalkDist = function(self, p, max) return p[2] > 5000 end")
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    assert g.Moves[1].y > 5000 and g.Moves[1].x < 0
+
+
+def test_with_no_way_out_they_stand_and_shoot(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex("Searches = 0;" + FIGHTING
+       + "; Archer.IsCloserWalkDist = function() Searches = Searches + 1; return false end")
+    reload(rt, 5000)
+    assert SM.tick() == 0 and len(g.Moves) == 0 and g.Archer.command == "WaitAttackTarget"
+    n = g.Searches
+    assert SM.tick() == 0 and g.Searches == n  # doesn't search again right away
+    ex("Archer.IsCloserWalkDist = nil; Clock = Clock + 1000")
+    assert SM.tick() == 1
+
+
+def test_a_fast_weapon_fires_once_then_falls_back_from_a_close_pursuer(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(PISTOL)  # Bug at 8 m: within 60% of 25 m
+    reload(rt, 1700)
+    assert SM.tick() == 1
+    ex("Clock = Clock + 1500")
+    assert SM.tick() == 0 and len(g.Attacks) == 1  # stops with 200 ms of reload left
+    assert SM.tick() == 0 and len(g.Moves) == 1  # hasn't fired yet: stays
+    ex("Clock = Clock + 400")
+    reload(rt, 1300)  # fired
+    assert SM.tick() == 1 and len(g.Moves) == 2
+
+
+def test_a_bug_charging_in_counts_as_a_pursuer(sm):
+    rt, SM = sm
+    ex = rt.execute
+    ex(FIGHTING + "; Bug.attack_target = nil; Bug.forced_aggression_target = HandleToObject[2]")
+    reload(rt, 3000)
+    assert SM.tick() == 0  # charging at someone else
+    ex("Bug.forced_aggression_target = Archer; Bug.command = 'WaitAttackTarget'")
+    assert SM.tick() == 0  # a leftover target, not a charge
+    ex("Bug.command = 'CmdForcedApproach'")
+    assert SM.tick() == 1
+    ex("Bug.attack_target = HandleToObject[2]")
+    assert SM.quarry(rt.globals().Bug).handle == 2  # noticed someone else on the way
+
+
+def test_turns_on_a_close_pursuer_while_chasing_another(sm):
+    rt, SM = sm
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING)  # after Far (20 m), Bug at 8 m is after her
+    reload(rt, 0)  # chasing: the weapon has long been ready
+    ex("Far.command = 'Flee'")
+    assert SM.tick() == 0
+    assert list(g.Attacks.values()) == [20] and SM.stats().defends == 1
+    assert SM.tick() == 0 and len(g.Attacks) == 1  # already on it
+
+
+@pytest.mark.parametrize("change", [
+    "Bug.at = { 16000, 0 }",  # not that close yet
+    "Bug.attack_target = HandleToObject[2]",  # after someone else
+    "Archer.command = 'CmdGotoPos'",  # the player's order
+    "Archer.attack_target = nil",  # between two steps of an attack
+    "Far.at = { 9000, 0 }; Far.attack_target = Archer",  # shooting another pursuer as close
+])
+def test_keeps_her_target_otherwise(sm, change):
+    rt, SM = sm
+    rt.execute(FIGHTING + "; " + change)
+    reload(rt, 0)
+    assert SM.tick() == 0 and len(rt.globals().Attacks) == 0
+
+
+# Enemies with weapons, and a sight test: a Wall (circle) blocks the line in 2D.
+COVER = """
+Resources.Rail = { AttackType = "ranged", AttackRange = 50000 }
+Resources.Spike = { AttackType = "ranged", AttackRange = 14000 }
+Resources.Beam = { AttackType = "ranged", AttackRange = 30000, AffectedByCover = false }
+Wall = { 1e9, 0, 1 }
+Looks = 0
+-- The wall is a tree.
+MapGet = function(p, r, class)
+  return class == "Tree" and { { GetPos = function() return point(Wall[1], Wall[2], 0) end } } or {}
+end
+terrain = { GetHeight = function() return 0 end }
+function TestPointsLOS(list, from)
+  Looks = Looks + 1
+  local seen = {}
+  for _, p in ipairs(list) do
+    local dx, dy = p[1] - from[1], p[2] - from[2]
+    local t = ((Wall[1] - from[1]) * dx + (Wall[2] - from[2]) * dy) / (dx * dx + dy * dy)
+    if t < 0 then t = 0 elseif t > 1 then t = 1 end
+    local ex, ey = from[1] + dx * t - Wall[1], from[2] + dy * t - Wall[2]
+    if ex * ex + ey * ey > Wall[3] * Wall[3] then seen[#seen + 1] = p end
+  end
+  return seen
+end
+local function arm(e, w)
+  e.GetAttackWeapons = function() return w end
+  e.GetAttackRange = function(self, def) return (def or Resources[w]).AttackRange end
+  e.GetSpotBeginIndex = function() return 0 end
+  e.GetSpotLocPos = function(self) return point(self.at[1], self.at[2], 1500) end
+end
+Arm = arm
+arm(Bug, "Rail"); arm(Far, "Rail")
+Far.at = { 90000, 0 }
+Bug.at = { 20000, 0 }
+Archer.attack_target = Bug
+"""
+
+
+@pytest.fixture
+def cover(sm):
+    sm[0].execute(COVER)
+    return sm
+
+
+def test_does_not_back_away_from_an_enemy_that_outranges_them(cover):
+    rt, SM = cover
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING)
+    reload(rt, 3000)
+    assert SM.tick() == 0 and len(g.Moves) == 0  # no cover around: stands and shoots
+    ex("Resources.Rail.AttackRange = 25000; Clock = 20000")
+    reload(rt, 3000)
+    assert SM.tick() == 0 and len(g.Moves) == 0  # an even match: same
+    ex("Resources.Rail.AttackRange = 24000")
+    assert SM.tick() == 1 and SM.stats().steps_back == 1  # outranged: kites
+
+
+def test_takes_cover_and_goes_on_shooting_the_same_enemy(cover):
+    rt, SM = cover
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + "; Wall = { 1000, 2000, 700 }")  # a trunk close by
+    reload(rt, 3000)
+    assert SM.tick() == 1 and len(g.Moves) == 1 and SM.stats().cover_trips == 1
+    assert SM.stats().steps_back == 0 and SM.is_stepping(g.Archer)
+    m = g.Moves[1]
+    # Part of the body is hidden there, and the eyes have a clear line.
+    spot, shooter = rt.table_from({"x": m.x, "y": m.y}), rt.eval(
+        "{ { pos = { x = 20000, y = 0 }, muzzle = point(20000, 0, 1500) } }")
+    assert 0 < SM.exposure(spot, 0, shooter) <= 70
+    assert len(g.TestPointsLOS(rt.eval(f"{{ point({m.x}, {m.y}, 1550) }}"), rt.eval("point(20000, 0, 1500)"))) == 1
+    assert SM.tick() == 1 and len(g.Moves) == 1  # on the way
+    # A closer enemy turns up (out of sight from there, maybe): still shoots the one she picked.
+    ex(f"Archer.at = {{ {m.x}, {m.y} }}; Archer.command = 'CmdDraftMode'; Far.at = {{ 15000, 0 }}; Archer.bow_next = 0")
+    assert SM.tick() == 0 and list(g.Attacks.values()) == [20]
+    ex("Clock = 20000; Archer.bow_next = Clock + 3000; Far.at = { 90000, 0 }")
+    assert SM.tick() == 0 and len(g.Moves) == 1  # in cover: stays
+
+
+def test_cover_fully_hiding_them_is_no_good_while_shooting(cover):
+    rt, SM = cover
+    g = rt.globals()
+    # A wide wall right before the shooter: hides everything or, further out, nothing.
+    rt.execute(FIGHTING + "; Wall = { 19000, 60000, 59000 }; Archer.at = { 0, 0 }")
+    reload(rt, 3000)
+    SM.tick()
+    for m in g.Moves.values():
+        assert len(g.TestPointsLOS(rt.eval(f"{{ point({m.x}, {m.y}, 1550) }}"), rt.eval("point(20000, 0, 1500)"))) == 1
+
+
+def test_idle_and_out_of_range_of_a_sniper_hides_altogether(cover):
+    rt, SM = cover
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + "; Archer.command = 'CmdDraftMode'; Archer.attack_target = nil;"
+       "Bug.at = { 40000, 0 }; Wall = { 2000, 3000, 1500 }")
+    assert SM.tick() == 1
+    m = g.Moves[1]
+    shooter = rt.eval("{ { pos = { x = 40000, y = 0 }, muzzle = point(40000, 0, 1500) } }")
+    assert SM.exposure(rt.table_from({"x": m.x, "y": m.y}), 0, shooter) == 0
+
+
+def test_does_not_stop_closing_in_on_a_sniper(cover):
+    rt, SM = cover
+    rt.execute(FIGHTING + "; Bug.at = { 40000, 0 }; Wall = { 2000, 3000, 1500 }")  # weapon ready, walking up
+    assert SM.tick() == 0 and len(rt.globals().Moves) == 0
+
+
+def test_no_cover_from_weapons_that_ignore_it(cover):
+    rt, SM = cover
+    rt.execute(FIGHTING + "; Arm(Bug, 'Beam'); Wall = { 1000, 2000, 700 }")
+    reload(rt, 3000)
+    assert SM.tick() == 0 and len(rt.globals().Moves) == 0
+
+
+def test_takes_cover_from_a_flying_shooter_they_outrange(cover):
+    rt, SM = cover
+    ex = rt.execute
+    ex(FIGHTING + "; Arm(Bug, 'Spike'); Bug.at = { 12000, 0 }; Bug.flying = true; Wall = { 1000, 2000, 700 }")
+    reload(rt, 3000)
+    assert SM.tick() == 1 and SM.stats().cover_trips == 1 and SM.stats().steps_back == 0
+
+
+def test_a_bug_too_close_ends_the_way_to_cover(cover):
+    rt, SM = cover
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + "; Wall = { 1000, 2000, 700 }")
+    reload(rt, 3000)
+    assert SM.tick() == 1 and SM.stats().cover_trips == 1
+    ex("Far.GetAttackWeapons = nil; Far.at = { 9000, 0 }; Far.attack_target = Archer")
+    SM.tick()
+    assert SM.tick() == 1 and SM.stats().steps_back == 1  # kites that one instead
+
+
+def test_looks_for_cover_only_every_so_often(cover):
+    rt, SM = cover
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING)
+    reload(rt, 9000)
+    SM.tick()
+    looks = g.Looks
+    assert looks > 0
+    ex("Clock = 12000")
+    SM.tick()
+    assert g.Looks == looks
+    ex("Clock = 13000")
+    SM.tick()
+    assert g.Looks > looks
+
+
+def test_without_the_sight_test_they_stand_and_shoot(cover):
+    rt, SM = cover
+    rt.execute(FIGHTING + "; TestPointsLOS = nil; Wall = { 1000, 2000, 700 }")
+    reload(rt, 3000)
+    assert SM.tick() == 0
+
+
+def test_fast_weapon_one_shot_inside_a_shooters_range(cover):
+    rt, SM = cover
+    g, ex = rt.globals(), rt.execute
+    ex(FIGHTING + "; Arm(Bug, 'Spike'); Bug.at = { 14500, 0 }; Archer.GetAttackRange = function() return 20000 end;"
+       "Resources.Bow.AttackRange = 20000; Archer.GetWeaponAttackCooldown = function() return 800 end")
+    AC = SM  # 14.5 m: past near_pct (12 m), but within the spike's 14 m + 1
+    AC.state.stood[g.Archer] = 9500
+    AC.state.next_at[g.Archer] = 9600
+    reload(rt, 700)
+    assert SM.tick() == 1 and SM.stats().fall_backs == 1
+    AC.state.run[g.Archer] = None
+    ex("Archer.command = 'WaitAttackTarget'; Bug.at = { 15500, 0 }")
+    assert SM.tick() == 0  # outside it: the usual stand
+
+
+@pytest.mark.parametrize("kind", ["Tree", "Bush"])
+@pytest.mark.parametrize("trunk", [(-10000, 1000), (-3000, -12000), (3000, 9000)])
+def test_finds_the_edge_of_a_thin_trunk_far_off(cover, trunk, kind):
+    rt, SM = cover
+    g, ex = rt.globals(), rt.execute
+    x, y = trunk
+    ex(FIGHTING + f"; Wall = {{ {x}, {y}, 250 }}; Bug.at = {{ 12000, 0 }};"
+       f"local get = MapGet; MapGet = function(p, r, class) return class == '{kind}' and get(p, r, 'Tree') or {{}} end")
+    reload(rt, 3000)
+    assert SM.tick() == 1 and SM.stats().cover_trips == 1
+    m = g.Moves[1]
+    assert abs(m.x - x) < 2000 and abs(m.y - y) < 2000
+    shooter = rt.eval("{ { pos = { x = 12000, y = 0 }, muzzle = point(12000, 0, 1500) } }")
+    assert SM.exposure(rt.table_from({"x": m.x, "y": m.y}), 0, shooter) <= 70
+    assert len(g.TestPointsLOS(rt.eval(f"{{ point({m.x}, {m.y}, 1550) }}"), rt.eval("point(12000, 0, 1500)"))) == 1
+
+
+def test_looks_for_trees_and_bushes_only_within_30_m(cover):
+    rt, SM = cover
+    rt.execute(FIGHTING + "; Asked = {}; MapGet = function(p, r, class) Asked[class] = r; return {} end")
+    reload(rt, 3000)
+    assert SM.tick() == 0 and len(rt.globals().Moves) == 0  # nothing to hide at: stands and shoots
+    asked = dict(rt.globals().Asked.items())
+    assert asked.pop("FortificationTower", None) is None
+    assert asked == {"Tree": 30000, "Bush": 30000}
+    assert rt.globals().Looks == 1  # and that costs next to nothing
+
+
+LONG_WAY = (FIGHTING + "; Wall = { 3000, 14000, 250 }; Archer.at = { 0, 0 };"
+            "local try = Archer.TryAttackTargetReason;"
+            "Archer.TryAttackTargetReason = function(self, ...) self.command_thread = {}; return try(self, ...) end;"
+            "local go = Archer.TrySetCommandImportance;"
+            "Archer.TrySetCommandImportance = function(self, ...) self.command_thread = {}; return go(self, ...) end")
+
+
+def on_the_way(rt, SM):
+    """Just fired, sets off for the tree 14 m away; the weapon gets ready 6 m on."""
+    rt.execute(LONG_WAY)
+    reload(rt, 3000)
+    assert SM.tick() == 1 and SM.stats().cover_trips == 1
+    rt.execute("Clock = 12700; Archer.at = { 0, 6000 }")
+
+
+def test_fires_on_the_way_to_far_cover_then_goes_on(cover):
+    rt, SM = cover
+    g, ex = rt.globals(), rt.execute
+    ex(LONG_WAY)
+    reload(rt, 3000)
+    assert SM.tick() == 1
+    ex("Clock = 11500; Archer.at = { 0, 3000 }")
+    assert SM.tick() == 1 and len(g.Attacks) == 0  # still reloading: keeps going
+    ex("Clock = 12700; Archer.at = { 0, 6000 }")
+    assert SM.tick() == 0 and list(g.Attacks.values()) == [20] and SM.stats().cover_shots == 1
+    ex("Clock = 13000")
+    assert SM.tick() == 0 and len(g.Moves) == 1  # about to fire
+    reload(rt, 3000)
+    assert SM.tick() == 1 and len(g.Moves) == 2  # fired: on to the same spot
+    assert (g.Moves[2].x, g.Moves[2].y) == (g.Moves[1].x, g.Moves[1].y)
+    assert SM.stats().cover_trips == 1
+    # Nearly there: gets into cover before firing.
+    ex("Clock = 16000; Archer.at = { Moves[1].x, Moves[1].y - 2000 }")
+    assert SM.tick() == 1 and len(g.Attacks) == 1
+
+
+def test_no_stop_on_the_way_without_a_clear_shot(cover):
+    rt, SM = cover
+    on_the_way(rt, SM)
+    rt.execute("Wall = { 10000, 3000, 1000 }")
+    assert SM.tick() == 1 and len(rt.globals().Attacks) == 0
+
+
+def test_goes_on_to_cover_when_the_shot_does_not_come(cover):
+    rt, SM = cover
+    on_the_way(rt, SM)
+    assert SM.tick() == 0
+    rt.execute("Clock = 14600")
+    assert SM.tick() == 0 and len(rt.globals().Moves) == 1
+    rt.execute("Clock = 14800")
+    assert SM.tick() == 1 and len(rt.globals().Moves) == 2
+    rt.execute("Clock = 15100")
+    assert SM.tick() == 1 and len(rt.globals().Attacks) == 1  # no stop and go
+
+
+def test_a_players_order_ends_the_way_to_cover(cover):
+    rt, SM = cover
+    g = rt.globals()
+    on_the_way(rt, SM)
+    assert SM.tick() == 0
+    rt.execute("Archer.command_thread = {}; Archer.command = 'WaitAttackTarget'; AdvancedCombat = nil")
+    reload(rt, 3000)
+    rt.execute("Clock = 12750")
+    assert SM.tick() == 0 and len(g.Moves) == 1
+
+
+def test_a_fast_weapon_skips_shots_on_the_way_to_cover(cover):
+    rt, SM = cover
+    g, ex = rt.globals(), rt.execute
+    ex(LONG_WAY + "; Archer.GetWeaponAttackCooldown = function() return 600 end")
+    reload(rt, 600)
+    assert SM.tick() == 1
+    ex("Clock = 11000; Archer.at = { 0, 3000 }")
+    assert SM.tick() == 1 and len(g.Attacks) == 0  # ready, but keeps running for 1.5 s
+    ex("Clock = 11500; Archer.at = { 0, 5000 }")
+    assert SM.tick() == 0 and len(g.Attacks) == 1
+    reload(rt, 600)
+    assert SM.tick() == 1 and len(g.Moves) == 2  # one shot, then on
