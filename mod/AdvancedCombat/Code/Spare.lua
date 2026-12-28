@@ -1,24 +1,25 @@
--- Advanced Combat / Spare: survivors and battle drones leave a creature alone once it is
+-- Advanced Combat / Spare: survivors, the mechs they pilot and battle drones leave a creature alone once it is
 -- pacified, tamed or marked for taming (U.spared). No toggle.
 --
 -- The game only keeps pacifying weapons off a pacified creature (UnitAnimal:
 -- CanBeTargeted); everyone else fights on until it's dead. Two parts:
 --   * the game's own target search (FindAttackTarget: drafted and idle, a drone's Combat
 --     job, turrets) skips it: IsAttackTarget, which only that search asks, says no;
---   * a survivor or drone already on it is told to ignore it for a while (UnitCombat:
+--   * a survivor, mech or drone already on it is told to ignore it for a while (UnitCombat:
 --     SetAttackTargetIgnored): AttackTargetStep then ends the attack the normal way.
 --
 -- The player can still have it killed: an order given once it's already spared goes
 -- through. Orders carry COMBAT_KEEP_TARGET (attack_keep_target), the game's own choices
 -- don't, and a new attack clears the ignore (SetAttackTarget). Hunting and the like run
--- in other commands and are left alone. Turrets use Human.IsAttackTarget.
+-- in other commands and are left alone. Turrets use Human.IsAttackTarget, and a mech asks
+-- its pilot's (CombatMechBase:IsAttackTarget).
 
 local AC = rawget(_G, "AdvancedCombat")
 local U = AC.Util
 
 local SP = AC.Spare or {}
 
-SP.Version = "1.1.0"
+SP.Version = "1.2.0"
 
 SP.Config = SP.Config or {
 	ignore_ms = 5000, -- how long to ignore it (game ms); renewed while the game picks it again
@@ -38,7 +39,10 @@ end
 
 local function units()
 	local out = {}
-	for _, s in ipairs(U.survivors()) do out[#out + 1] = s end
+	for _, s in ipairs(U.survivors()) do
+		out[#out + 1] = s
+		if U.valid(s) and U.in_mech(s) then out[#out + 1] = U.field(s, "operated_mech") end
+	end
 	local ES = AC.Escort
 	for _, d in ipairs(ES and ES.drones() or {}) do
 		if ES.is_drone(d) then out[#out + 1] = d end

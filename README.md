@@ -10,7 +10,7 @@
 | [Hunt Threats](docs/hunt-threats.md) | A per-survivor *Hunt Threats* toggle: drafted survivors left idle with no target attack the closest threat within twice their weapon range, and switch from a fleeing one to another that comes within range. |
 | [Ranged Weapons Only](docs/ranged-only.md) | A per-survivor *Ranged Weapons Only* toggle: survivors with a ranged weapon never switch to melee. |
 | [Help fight back attackers](docs/help-fight-back.md) | Extends the game's *Fight back attackers* (no toggle of its own): undrafted survivors join a fight near them before the enemy bites, and keep fighting while threats are in range. |
-| [Spare](docs/spare.md) | No toggle: survivors and battle drones stop attacking a creature once it is pacified, tamed or marked for taming. Ordering them to attack it still works. |
+| [Spare](docs/spare.md) | No toggle: survivors, mechs and battle drones stop attacking a creature once it is pacified, tamed or marked for taming. Ordering them to attack it still works. |
 | [Escort](docs/escort.md) | Battle drones (Robots DLC): select an undrafted drone and right-click a survivor to have it follow and protect them. |
 | [Mech Gunner](docs/mech-gunner.md) | No toggle: a drafted mech given a move order fires its machine gun on the way, like a tank. |
 

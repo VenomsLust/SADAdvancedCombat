@@ -79,3 +79,26 @@ def test_hostile_again_after_it_wears_off(sp):
     SP.tick()
     rt.execute("B.forced_pacification = false; Attack(nil)")
     assert SP.tick() == 0
+
+
+MECH = r"""
+M = make("CombatMech", 70, { command = "WaitAttackTarget", attack_target = B })
+M.SetAttackTargetIgnored = Ada.SetAttackTargetIgnored
+M.IsAttackTargetIgnored = Ada.IsAttackTargetIgnored
+Ada.operated_mech = M
+"""
+
+
+@pytest.mark.parametrize("order", ["true", "nil"])
+def test_a_piloted_mech_stops_too(sp, order):
+    rt, SP = sp
+    rt.execute(MECH + f"M.attack_keep_target = {order}")
+    assert SP.tick() == 0
+    rt.execute("B.forced_pacification = true")
+    assert SP.tick() == 1 and rt.eval("M:IsAttackTargetIgnored(B)")
+
+
+def test_a_mech_ordered_onto_a_pacified_creature_goes_on(sp):
+    rt, SP = sp
+    rt.execute("B.forced_pacification = true" + MECH + "M.attack_keep_target = true")
+    assert SP.tick() == 0
